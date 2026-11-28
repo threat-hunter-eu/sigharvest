@@ -829,7 +829,9 @@ def _build_site(
 
     def page(rel: str, template: str, **ctx: Any) -> None:
         depth = rel.count("/")
-        w.text(rel, env.get_template(template).render(rel=rel, up="../" * depth, canonical=f"{site_url}{base_url}{rel}", **ctx))
+        # The home page is linked as base_url/, so that is its canonical URL (not base_url/index.html: one URL per page).
+        url = f"{site_url}{base_url}{'' if rel == 'index.html' else rel}"
+        w.text(rel, env.get_template(template).render(rel=rel, up="../" * depth, canonical=url, **ctx))
 
     stats_ctx = {
         "rules": len(rows),
@@ -865,12 +867,13 @@ def _build_site(
     for c in cols:
         page(f"c/{c['slug']}.html", "collection.html", c=c, lid_of=lid_of, page_of=page_of)
     urls = [
-        "index.html",
+        "",
         "attribution.html",
         *(f"c/{c['slug']}.html" for c in cols),
         *(page_of[h] for h in sorted(paged, key=lambda h: (rank.get(h, 10**9), h))),
     ]
-    w.text("sitemap.xml", _sitemap(f"{site_url}{base_url}", urls, built[:10]))
+    for name, text in _sitemaps(f"{site_url}{base_url}", urls, built[:10]):
+        w.text(name, text)
     # What changed: changes.json (changes.py shape) and an Atom feed of it, for feed readers and scripts.
     from sigharvest.changes import KINDS, atom, empty, normalise, safe_text
 
@@ -986,9 +989,22 @@ def _attribution_md(manifest: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+SITEMAP_MAX = 50_000  # URLs per sitemap file (sitemaps.org protocol limit)
+
+
 def _sitemap(prefix: str, urls: Iterable[str], day: str) -> str:
     body = "".join(f"<url><loc>{xml_escape(prefix + u)}</loc><lastmod>{day}</lastmod></url>\n" for u in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}</urlset>\n'
+
+
+def _sitemaps(prefix: str, urls: Sequence[str], day: str, per_file: int = SITEMAP_MAX) -> list[tuple[str, str]]:
+    """sitemap.xml with every URL; over per_file URLs it becomes a sitemap index of sitemap-1.xml, sitemap-2.xml, ..."""
+    if len(urls) <= per_file:
+        return [("sitemap.xml", _sitemap(prefix, urls, day))]
+    parts = [(f"sitemap-{i + 1}.xml", _sitemap(prefix, urls[s : s + per_file], day)) for i, s in enumerate(range(0, len(urls), per_file))]
+    body = "".join(f"<sitemap><loc>{xml_escape(prefix + rel)}</loc><lastmod>{day}</lastmod></sitemap>\n" for rel, _ in parts)
+    index = f'<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}</sitemapindex>\n'
+    return [("sitemap.xml", index), *parts]
 
 
 # ------------------------------------------------------------------ CLI (registered by the main CLI)

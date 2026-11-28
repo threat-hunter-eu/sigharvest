@@ -31,6 +31,9 @@ Rule packs are versioned separately by date (`rules-YYYY-MM-DD`); their changes 
 
 ### Changed
 
+- Static site: the home page's canonical link and its `sitemap.xml` entry are the base URL (`/rules/`), not
+  `/rules/index.html`, so search engines see one URL for it. Over 50,000 URLs, `sitemap.xml` becomes a sitemap index
+  of `sitemap-1.xml`, `sitemap-2.xml`, ... (the sitemap protocol limit per file).
 - `weak_detection` also covers keyword lists whose keywords are all bare tokens of at most 5 characters (`5107`,
   `$lot`), which match by chance anywhere in an event, and selections made only of match-all fields and plain numbers
   (`ResultType: 0` with `Location: '*'`). A space, a path separator or one longer keyword keeps a list specific. The
