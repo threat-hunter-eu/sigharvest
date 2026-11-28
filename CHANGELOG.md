@@ -11,6 +11,10 @@ Rule packs are versioned separately by date (`rules-YYYY-MM-DD`); their changes 
 
 ### Added
 
+- The static site (`sigharvest site build`) has hub pages per ATT&CK technique (`t/T1059.001.html`) and per log source
+  (`ls/windows-process-creation.html`), with lists at `t/` and `ls/`: the best rules of each family, levels, log
+  sources or techniques, parent and sub-techniques. Rule pages, the home page and the menu link to them; they are in
+  the sitemap. `--hub-min-technique` (3) and `--hub-min-logsource` (20) set the minimum rule count, `0` turns them off.
 - New quality flags for rules whose values say almost nothing about an attack (`Image|startswith: /`,
   `CommandLine|contains: '-e '`, a near-empty regex, a /8 or wider CIDR, `exists` on a catch-all field):
   `weak_detection` (every path through the condition is weak, score -15), `weak_branch` (at least one OR branch is

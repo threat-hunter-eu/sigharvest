@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% import "macros.html" as m with context %}
+{% set what = 'ATT&CK technique ' ~ heading if kind == 'technique' else 'log source ' ~ heading %}
+{% block title %}{% if kind == 'technique' %}Sigma rules for {{ heading }}{% else %}Sigma rules for {{ heading }} logs{% endif %}{% endblock %}
+{% block description %}{{ ("{:,}".format(total) ~ ' public Sigma detection rules for ' ~ ('MITRE ' if kind == 'technique' else '') ~ what ~ ': deduplicated, validated and ranked, with level, log source and licence.')|shorten(160) }}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ base }}">rules</a> / {% if kind == 'technique' %}<a href="{{ base }}t/">ATT&amp;CK techniques</a>{% else %}<a href="{{ base }}ls/">log sources</a>{% endif %}{% if parent %} / {% if parent[1] %}<a href="{{ base }}{{ parent[1] }}">{{ parent[0] }}</a>{% else %}{{ parent[0] }}{% endif %}{% endif %}</p>
+<h1>{% if kind == 'technique' %}Sigma rules for {{ heading }}{% else %}Sigma rules for <code>{{ heading }}</code> logs{% endif %}</h1>
+<p class="lead">{{ "{:,}".format(total) }} unique Sigma rule{{ '' if total == 1 else 's' }} from public repositories {% if kind == 'technique' %}tagged with MITRE ATT&amp;CK {{ tid }}{% else %}for the log source <code>{{ heading }}</code>{% endif %}: one line per detection family (copies and rewordings merged), best-ranked first.
+{% if total > rows|length %}The {{ rows|length }} best are listed here; <a href="{{ base }}?q={{ query|urlencode }}">search all {{ "{:,}".format(total) }}</a>.{% endif %}</p>
+<ul class="stats">
+{% for lv, n in levels_count %}<li><b>{{ "{:,}".format(n) }}</b> {{ lv }}</li>{% endfor %}
+</ul>
+{% if kind == 'technique' %}
+<dl class="kv">
+  <dt>technique</dt><dd><a href="https://attack.mitre.org/techniques/{{ tid|replace('.', '/') }}/" rel="noopener">{{ tid }} on attack.mitre.org</a></dd>
+  {% if tactics %}<dt>tactic{{ '' if tactics|length == 1 else 's' }}</dt><dd>{{ tactics|join(', ') }}</dd>{% endif %}
+  {% if subs %}<dt>sub-techniques</dt><dd><ul class="chips">{% for s in subs %}<li><a href="{{ base }}{{ s[1] }}">{{ s[0] }} ({{ s[2] }})</a></li>{% endfor %}</ul></dd>{% endif %}
+</dl>
+{% endif %}
+{% if breakdown %}
+<h2>By {{ breakdown_name }}</h2>
+<ul class="chips">{% for label, rel, n in breakdown %}<li>{% if rel %}<a href="{{ base }}{{ rel }}">{{ label }} ({{ "{:,}".format(n) }})</a>{% else %}<span>{{ label }} ({{ "{:,}".format(n) }})</span>{% endif %}</li>{% endfor %}</ul>
+{% endif %}
+<h2>Rules</h2>
+<table class="list">
+<thead><tr><th scope="col">rule</th><th scope="col">level</th><th scope="col" class="opt">{{ 'log source' if kind == 'technique' else 'sources' }}</th><th scope="col">score</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr>
+  <td><a href="{{ m.rule_href(r.lid, r.page) }}">{{ r.title or 'Untitled rule' }}</a>{% if not r.text %} <span class="badge">link only</span>{% endif %}{% if r.validation == 'ok' %} <span class="badge ok">validates</span>{% endif %}</td>
+  <td>{% if r.level %}<span class="badge lv-{{ r.level }}">{{ r.level }}</span>{% endif %}</td>
+  <td class="opt">{% if kind == 'technique' %}<code>{{ r.logsource }}</code>{% else %}{{ r.n_independent }} independent{% endif %}</td>
+  <td class="mono">{{ r.score }}</td>
+</tr>
+{% endfor %}
+</tbody>
+</table>
+<p class="muted">Scores and badges are ranking aids, not verdicts: test rules in your environment. Rules without a redistributable licence link to their source.</p>
+{% endblock %}

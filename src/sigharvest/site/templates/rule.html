@@ -30,6 +30,10 @@
       <details><summary>per backend</summary><ul class="chips">{% for t, st in r.conversion.targets %}<li><span>{{ t }}: {{ st }}</span></li>{% endfor %}</ul></details>
       {% else %}<span class="muted">not tested in this release</span>{% endif %}</dd>
   </dl>
+  {% if hubs %}
+  <h2>Related rules</h2>
+  <ul>{% for label, rel in hubs %}<li><a href="{{ base }}{{ rel }}">{{ label }}</a></li>{% endfor %}</ul>
+  {% endif %}
   {% if r.variants %}
   <h2>Family variants</h2>
   <p class="muted">{{ r.family_size - 1 }} other version{{ '' if r.family_size == 2 else 's' }} of this rule (same id, logic or meaning) from other repositories.</p>
