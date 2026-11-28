@@ -9,23 +9,138 @@ Rule packs are versioned separately by date (`rules-YYYY-MM-DD`); their changes 
 
 ## [Unreleased]
 
+### Added
+
+- The static site (`sigharvest site build`) has hub pages per ATT&CK technique (`t/T1059.001.html`) and per log source
+  (`ls/windows-process-creation.html`), with lists at `t/` and `ls/`: the best rules of each family, levels, log
+  sources or techniques, parent and sub-techniques. Rule pages, the home page and the menu link to them; they are in
+  the sitemap. `--hub-min-technique` (3) and `--hub-min-logsource` (20) set the minimum rule count, `0` turns them off.
+- New quality flags for rules whose values say almost nothing about an attack (`Image|startswith: /`,
+  `CommandLine|contains: '-e '`, a near-empty regex, a /8 or wider CIDR, `exists` on a catch-all field):
+  `weak_detection` (every path through the condition is weak, score -15), `weak_branch` (at least one OR branch is
+  weak, score -5) and `weak_high_severity` (`weak_detection` on a high or critical rule, junk). Rules flagged
+  `weak_high_severity` leave search, export and check unless `--include-junk` is given.
+- New junk flag `placeholder_logsource` for rules whose log source is only a placeholder (`category: generic`, `test`,
+  `any` and the like, with no product, service or definition, or an unfilled template). No backend can route them, so
+  they would match every event; they are hidden by default like other junk.
+- The attribution page of the static site (`sigharvest site build`) shows per-source quality, measured on the rules
+  whose canonical copy each source holds: their number, median score, share that validates without a warning and
+  share converted with field mappings per backend.
+- Python 3.14 is supported and tested in CI (full suite, `[convert]`). Python 3.15 is not yet: pySigma 2 depends on
+  `google-re2`, which has no 3.15 wheel, so installing needs a C++ toolchain and abseil.
+- New informational quality flag `foreign_field_names` (score -10) for Windows rules whose detection names fields with
+  another schema's prefix (`process.command_line`, `data.Image`, `winlog.event_data.CommandLine`). The Sigma Windows
+  pipelines map only flat names, so the converted query looks for a field normalised events do not have. Such rules
+  stay visible; find them with `sigharvest search --flag foreign_field_names`.
+
 ### Changed
 
-- Tidier repository root: CONTRIBUTING, SECURITY and CODE_OF_CONDUCT moved to `.github/`, the systemd units to
-  `docs/deploy/systemd/`, maintainer tooling to `scripts/maintainer/`; a shorter README, with the screenshot tour and
-  How it works in `docs/features.md`.
-- Disk admission for `sync`/`update` charges the fetches that can run at once plus the database growth, then admits
-  each fetch when it starts against the space free at that moment; with `update` a fetch that does not fit is deferred
-  to the next run like one past the time budget. New estimate `SIGHARVEST_DISK_SYNC_DB_SOURCE_BYTES`;
-  `SIGHARVEST_GIT_CACHE=drop` deletes a git clone once its source is ingested. A refusal lists each label once.
-- Nightly: frees runner disk first, runs `update --remote-check`, does not cache the git clones (cache key `v2`).
+- Static site: the home page's canonical link and its `sitemap.xml` entry are the base URL (`/rules/`), not
+  `/rules/index.html`, so search engines see one URL for it. Over 50,000 URLs, `sitemap.xml` becomes a sitemap index
+  of `sitemap-1.xml`, `sitemap-2.xml`, ... (the sitemap protocol limit per file).
+- `weak_detection` also covers keyword lists whose keywords are all bare tokens of at most 5 characters (`5107`,
+  `$lot`), which match by chance anywhere in an event, and selections made only of match-all fields and plain numbers
+  (`ResultType: 0` with `Location: '*'`). A space, a path separator or one longer keyword keeps a list specific. The
+  detection strength rules are now documented in `docs/concepts.md`.
+- Conversion checks the fields of every Sysmon category, not only process creation and registry: a rule that tests a
+  field its Sysmon event does not carry (`TargetFileName`, `file.path` or `CommandLine` on `file_event`...) gets a
+  `partial` Sysmon result with the missing fields, instead of an `ok` query that never matches. A field tested only
+  in negated filters keeps the query, with a note (the filter excludes nothing on Sysmon). Stored conversion results
+  are re-tested.
+- A `# SPDX-License-Identifier:` header in a rule file now counts as the rule's own licence, like its `license:`
+  field (the stricter of the two wins). It can only narrow the source licence, never widen it, so a repository that
+  relicenses by editing file headers is caught at the next sync.
+- Validation results recorded with an older toolchain (after a pySigma or schema upgrade whose `validate` run did not
+  finish) are indexed as "not tested" instead of keeping their old status. A complete `validate` run restores them.
+- The web UI's overview number and the sidebar rule count now count what search shows (junk set aside); the overview
+  links to the junk separately.
+- The `extended` source list (and its packaged preset): `threatclaw__threatclaw` removed and denylisted (SigmaHQ
+  copies remapped for Wazuh with a false log source); `crates/**` dropped from `timescale__rsigma` (parser test
+  fixtures); `UtshaBasak/Prohori` relicensed to PolyForm Strict 1.0.0 and marked not redistributable (index metadata
+  and links only).
+- pySigma 2.1.1, pysigma-backend-splunk 3.0.1 and pysigma-backend-sqlite 2.2.0 (were 2.1.0, 3.0.0 and 2.1.1).
 
 ### Fixed
 
-- The first full-corpus nightly was refused upfront ("disk admission refused"): every source's worst case was charged
-  at once (about 190 GB for 1,201 sources).
-- Validation and conversion admitted result growth for every live rule version (128 KiB each), also when resuming
-  with most of them done; they now charge only the versions still to test, 16 KiB each (measured: about 600 bytes).
+- A change to `licensing.py` now forces a full re-ingest, like other code that decides stored rows: since the
+  SPDX header is read at ingest, it decides each version's stored `rule_license`, but editing it alone left existing
+  rows with the old reading. Upgrading re-ingests every source once.
+- A change to `quality_strength.py` (the weak-value flags) now rebuilds the index, like the other quality modules;
+  before, existing rules kept their old flags and score until they changed.
+- `export --licence-class` checked that a rule had a copy in a source of that class, but wrote the canonical copy,
+  which can come from another source: on the 26.11 corpus, 687 of 15,807 Windows rules exported with
+  `--licence-class permissive` were copyleft, restricted or had no licence. The class is now checked on the copy that is
+  written (its source and its own `license:` field); a rule whose only copy of the class is not canonical is left out.
+  `search --licence-class` and the web filter keep the wider "any copy" meaning.
+- The web UI's token login (`serve --token-env`) had no limit on wrong guesses; an address that sends 20 wrong tokens
+  within a minute now gets 429 until the minute has passed. An IPv6 /64 counts as one address, and an IPv4-mapped IPv6
+  address counts as its IPv4 address. (thanks @elhoim)
+- Credentials written into a source URL (`https://user:token@host/...` or a token in the query string such as
+  `?private_token=...`) were shown by `/sources`, `/sources/<name>` and `/api/sources` and written to a release's
+  `manifest.json` and `ATTRIBUTION.md`; these now show the URL without them. Use `auth` for tokens. (thanks @elhoim)
+- A refused (busy) `init` on a new folder no longer deletes the lock file of the `init` that holds it, which let a
+  third writer take the workspace lock at the same time. (thanks @elhoim)
+- A source whose rules ship under more than one licence (a rule's own `license:` narrower than its source's) got the
+  notice and licence text of only one of them in export and release bundles; the top-level `LICENSES.zip` of a release
+  also kept only the copyleft pack's licence for such a source. Every licence now travels with its text, whether it is
+  an SPDX id or the free text of a rule's `license:`. (thanks @elhoim)
+
+## [0.1.1] - 2026-11-23
+
+### Security
+
+- Hostile upstream rules can no longer stall or exhaust a workspace: scalar text after YAML alias expansion is capped
+  at 2 MiB per document at ingest, and the `template_title` check, report/changes URL scrubbing, the rule-page
+  condition highlighter, the site's licence links and the plain-language condition summary (now capped at 256 tokens
+  or selection references) all run in linear time on long or repeated input. (thanks @elhoim)
+- Terminal control characters (ESC/C0/C1) in upstream tags, descriptions, paths, queries and error messages are
+  printed as U+FFFD by the CLI, and `site build` escapes Rich markup in release errors. (thanks @elhoim)
+- Upstream file paths, titles and error text can no longer inject Markdown into `SKIPPED.md` or run reports.
+  (thanks @elhoim)
+- A `type: http` source with an `auth` token refuses a plain `http://` URL instead of sending the token in cleartext.
+  (thanks @elhoim)
+- Release rule paths starting with exactly `//` are made relative like any other rooted path. (thanks @elhoim)
+- `export --format zip` never names the zip's top folder `..`, and a member whose collision retry name was taken is
+  no longer written twice. (thanks @elhoim)
+
+### Fixed
+
+- The web UI no longer freezes every request while `POST /export/download` builds its file (it now runs in a worker
+  thread). (thanks @elhoim)
+- An on-demand conversion slot whose idle worker died is restarted instead of failing every second conversion until
+  the server restarts. (thanks @elhoim)
+- `priority: 0` in sources.yaml is kept when the file is saved (it became the default 50). (thanks @elhoim)
+- `dedupe --top N` picks the same canonical copy as the full report and the index. (thanks @elhoim)
+- `search --all-copies` refuses the filters it cannot apply (it silently ignored them) and hides deprecated copies
+  unless `--include-deprecated` is given. (thanks @elhoim)
+- `%` and `_` in the tag, backend and flag search filters (CLI, web UI, API) match literally instead of as wildcards.
+  (thanks @elhoim)
+- `lint` reports the right line numbers in multi-document files. (thanks @elhoim)
+- `sigharvest runs` without a subcommand prints the runs table. (thanks @elhoim)
+- A SIGTERM during the start or the failure recording of `update` marks the run `cancelled` instead of leaving it
+  `running`. (thanks @elhoim)
+- `export --format yaml` keeps both rules when two would get the same file name (one was lost). (thanks @elhoim)
+- Exports no longer abort when a rule's `license:` contains a backslash. (thanks @elhoim)
+- The weekly discovery workflow only updates its own PR, never a fork PR with the same branch name. (thanks @elhoim)
+- Source file links use the GitLab style only for GitLab URLs, not for any URL containing `gitlab.com`.
+- Disk admission: the full-corpus nightly is no longer refused upfront, and validation and conversion charge only the
+  rule versions still to test.
+- `init --from-release` shows a realistic time estimate for the semantic hashes; `export --validation` in a workspace
+  without validation results says what to run instead of "no rule matches these filters".
+- Static site: its own 404 page and accessibility fixes (axe: 0 serious/critical).
+- Docs: a working `--with-dependencies` example and measured `init --from-release` timings.
+
+### Changed
+
+- README, getting started and the CLI and web UI hints install the PyPI package
+  (`uv tool install "sigharvest[convert]"`); installing from Git stays the development option.
+- Disk admission for `sync`/`update` charges only the fetches that can run at once plus the database growth and
+  checks each fetch when it starts; with `update` a fetch that does not fit is deferred to the next run. New settings
+  `SIGHARVEST_DISK_SYNC_DB_SOURCE_BYTES` and `SIGHARVEST_GIT_CACHE=drop` (delete a git clone once ingested).
+- Bundled source catalog: dead and junk-only sources removed (listed with the reason in `sources/denylist.yaml`),
+  moved rule paths fixed, 3 new sources; a source whose upstream licence was removed is now metadata only.
+- Repository layout: CONTRIBUTING, SECURITY and CODE_OF_CONDUCT in `.github/`, systemd units in
+  `docs/deploy/systemd/`, the screenshot tour and How it works in `docs/features.md`.
 
 ## [0.1.0] - 2026-11-17
 
@@ -130,4 +245,5 @@ First public release.
 - A search waits at most 1 s for a search slot (was 10 s, holding a server thread); `/api/search` and `/api/facets`
   refuse cross-site browser requests, like downloads.
 
+[0.1.1]: https://github.com/threat-hunter-eu/sigharvest/releases/tag/v0.1.1
 [0.1.0]: https://github.com/threat-hunter-eu/sigharvest/releases/tag/v0.1.0

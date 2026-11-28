@@ -110,7 +110,18 @@ The `--backend` filter and the conversion part of the score need stored results.
   metadata issues.
 - **convert**: the rule is converted for seven backends: `splunk`, `lucene` (Elasticsearch), `esql`,
   `opensearch`, `microsoft365defender` (KQL), `loki` and `sqlite`, with Sysmon/Windows pipelines where they
-  apply. `ok` means a pipeline maps the fields; `raw` is syntax only (Sigma field names).
+  apply. `ok` means a pipeline maps the fields; `raw` is syntax only (Sigma field names). A Windows rule is
+  converted once per data source (Sysmon, Security 4688/4657...). A source is `partial`, without a query, when the
+  rule tests a field that source's event does not carry: for Sysmon, every category is checked against the fields
+  of its Sysmon events (`SYSMON_FIELDS` in `datasources.py`, Sysmon 15 schema). Field names are case-sensitive, so
+  `TargetFileName` on `file_event` is missing (Sysmon writes `TargetFilename`), and so are `CommandLine` or
+  `ParentImage` on `file_event`/`network_connection` (only process creation carries them) and ECS or Winlogbeat
+  names (`file.path`, `winlog.event_data.Image`). The reason names the category, the Sysmon event ids and the
+  missing fields. Such a query would convert, but never match Sysmon events. A field tested only in negated filters
+  (`sel and not filter_*`) does not block the query: on Sysmon the filter excludes nothing, so the query stays, with
+  a note that it may raise more false positives (unless the filter tests the field for null or existence, which an
+  absent field inverts). Rules written for enriched agents (SigmaHQ uses `CommandLine` and `ParentImage` on
+  `file_event`, `image_load` and `network_connection`) are therefore `partial` on Sysmon only when they need the field.
 - **native backend**: the summary report also shows failures on the backend a rule is most likely written for:
   `microsoft365defender` when it is installed and has a pipeline for the rule's log source, otherwise `splunk`.
 
@@ -131,9 +142,34 @@ Many repositories carry documents that look like Sigma but are not useful rules.
 | upstream_deprecated | SigmaHQ deprecated this rule id, the copy does not say so |
 | template_title | unrendered templates in the title |
 | match_all | every value is a bare wildcard |
+| placeholder_logsource | the log source is only a placeholder (`category: generic` / `test`, an unfilled template): simulator markers, translation stubs |
+| weak_high_severity | a high or critical rule with `weak_detection` (see below) |
 
-Informational flags (not hidden): `ioc_list`, `converted`, `broad_logsource`, `unused_selection`,
-`unused_filter` and logsource spelling flags. Filter with `sigharvest search --flag NAME`.
+Detection strength (`quality_strength.py`): `weak_detection` means every way to satisfy the condition uses only
+weak values, so the rule matches almost any event of its log source; `weak_branch` means one OR branch is weak
+while the others are specific. Both are informational and lower the score (-15 and -5). Weak values:
+
+- a wildcard or contains/startswith/endswith value with fewer than 3 literal characters (`Image|startswith: /`,
+  `CommandLine|contains: '-e '`), a regular expression with fewer than 3 literal characters, a CIDR of /8 or wider,
+  `exists` on a catch-all field (`message`, `raw`);
+- a keyword list (no field name) whose keywords are all bare tokens of at most 5 characters (`5107`, `$lot`,
+  `cq9`): keywords are searched in the whole event, where such tokens occur by chance in ports, sizes, ids and
+  timestamps. A space or a path separator (`scp `, `.git/`) or one longer phrase in the list keeps the list specific,
+  as in SigmaHQ's linux and syslog keyword rules; a keyword that contains another one of the same list (`709311`
+  next to `70931`) is ignored, because it cannot match an event the shorter one misses;
+- a selection made only of match-all fields and plain numbers (`ResultType: 0` with `Location: '*'`): `'*'` restricts
+  nothing and a lone status or event code is not specific. A number alone (`EventID: 4688`) or next to a text value
+  is not weak.
+
+A negated selection adds no strength (`selection and not filter` is as weak as `selection`), and plain equality is
+never weak (`UserAgent: ''` is a real indicator).
+
+Informational flags (not hidden): `ioc_list`, `converted`, `broad_logsource`, `weak_detection`, `weak_branch`,
+`unused_selection`,
+`unused_filter`, `foreign_field_names` and logsource spelling flags. Filter with `sigharvest search --flag NAME`.
+`foreign_field_names` marks a Windows rule with dotted field names (`process.command_line`, `data.Image`): they come
+from one SIEM's stored schema, the Sigma Windows pipelines do not map them, and the converted query never matches
+normalised events; such a rule also scores lower.
 
 ## Collections
 

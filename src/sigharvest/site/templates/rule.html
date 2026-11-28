@@ -17,7 +17,7 @@
   {{ m.licence_block(r) }}
   {% if r.sources|length > 1 %}<p class="muted">Also carried by: {{ r.sources[:12]|join(', ') }}{% if r.sources|length > 12 %} and {{ r.sources|length - 12 }} more{% endif %}.</p>{% endif %}
 </div>
-<aside>
+<div class="side">
   <h2>Details</h2>
   <dl class="kv">
     <dt>log source</dt><dd><code>{{ r.logsource.product or '-' }}{% if r.logsource.category %} / {{ r.logsource.category }}{% endif %}{% if r.logsource.service %} / {{ r.logsource.service }}{% endif %}</code></dd>
@@ -30,6 +30,10 @@
       <details><summary>per backend</summary><ul class="chips">{% for t, st in r.conversion.targets %}<li><span>{{ t }}: {{ st }}</span></li>{% endfor %}</ul></details>
       {% else %}<span class="muted">not tested in this release</span>{% endif %}</dd>
   </dl>
+  {% if hubs %}
+  <h2>Related rules</h2>
+  <ul>{% for label, rel in hubs %}<li><a href="{{ base }}{{ rel }}">{{ label }}</a></li>{% endfor %}</ul>
+  {% endif %}
   {% if r.variants %}
   <h2>Family variants</h2>
   <p class="muted">{{ r.family_size - 1 }} other version{{ '' if r.family_size == 2 else 's' }} of this rule (same id, logic or meaning) from other repositories.</p>
@@ -37,11 +41,11 @@
   {% endif %}
   <h2>Embed</h2>
   <details><summary>rule card for an article</summary>
-  <pre class="yaml snippet" id="embed-{{ r.lid }}"><code>&lt;div class="sigharvest-rule" data-rule="{{ r.lid }}"&gt;&lt;a href="{{ base }}rule.html?l={{ r.lid }}"&gt;Sigma rule {{ r.lid }}&lt;/a&gt;&lt;/div&gt;
+  <pre class="yaml snippet" id="embed-{{ r.lid }}" tabindex="0" aria-label="Embed snippet"><code>&lt;div class="sigharvest-rule" data-rule="{{ r.lid }}"&gt;&lt;a href="{{ base }}rule.html?l={{ r.lid }}"&gt;Sigma rule {{ r.lid }}&lt;/a&gt;&lt;/div&gt;
 &lt;script src="{{ base }}static/embed.js" defer&gt;&lt;/script&gt;</code></pre>
   <p><button class="btn" type="button" data-copy="embed-{{ r.lid }}">copy snippet</button></p>
   </details>
-</aside>
+</div>
 </div>
 </article>
 {% endblock %}

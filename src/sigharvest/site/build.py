@@ -7,8 +7,10 @@ workspace (a release is built from its database, read-only, into a temporary fol
     OUT/<base_url>/rule.html?l=<lid>     every rule, rendered in the browser from its detail shard (rule.js)
     OUT/<base_url>/r/<lid>.html          static, indexable pages for a curated subset (collections + top families)
     OUT/<base_url>/c/<slug>.html         collection pages
-    OUT/<base_url>/attribution.html      sources and licences (+ ATTRIBUTION.md), linked from every footer
-    OUT/<base_url>/sitemap.xml           the generated HTML pages
+    OUT/<base_url>/t/<TID>.html          hub per ATT&CK technique (its best rules, log sources, sub-techniques); t/ lists them
+    OUT/<base_url>/ls/<slug>.html        hub per log source (product / category or service); ls/ lists them
+    OUT/<base_url>/attribution.html      sources and licences (+ ATTRIBUTION.md, per-source quality), linked from every footer
+    OUT/<base_url>/sitemap.xml          the generated HTML pages
     OUT/<base_url>/data/meta.json        counts, dictionaries, shard layout, score cut-offs
     OUT/<base_url>/data/t/<xx>.json      inverted index: token -> delta-encoded rule ranks, by the token's first 2 chars
     OUT/<base_url>/data/f/<facet>.json   facet postings (level, product, text available, validation)
@@ -59,6 +61,9 @@ MARKER = ".sigharvest-site"
 LEVELS = ["", "informational", "low", "medium", "high", "critical"]
 VALIDATION = ["", "ok", "warning", "error"]
 CHUNK = 200
+HUB_MIN_TECHNIQUE = 3  # 28.11 release: 650 technique hubs
+HUB_MIN_LOGSOURCE = 20  # 191 log source hubs
+HUB_ROWS = 250  # rules listed on a hub page (best first); the rest through the search link
 TOKEN_MAX = 40
 YAML_MAX = 64 * 1024
 # fmt: off
@@ -404,11 +409,126 @@ def _search_text(r: dict[str, Any], attack: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+def _logsource_key(r: dict[str, Any]) -> tuple[str, str]:
+    ls = r.get("logsource") or {}
+    return (str(ls.get("product") or ""), str(ls.get("category") or ls.get("service") or ""))
+
+
+def _logsource_label(key: tuple[str, str]) -> str:
+    return " / ".join(x for x in key if x) or "-"
+
+
+@dataclass
+class _Hubs:
+    """Hub pages: one per ATT&CK technique and per log source with enough searchable rules (rows in rank order)."""
+
+    technique: dict[str, list[dict[str, Any]]]  # technique id -> rows
+    logsource: dict[tuple[str, str], list[dict[str, Any]]]  # (product, category or service) -> rows
+    rel_t: dict[str, str]
+    rel_ls: dict[tuple[str, str], str]
+
+    def files(self) -> int:
+        return len(self.rel_t) + len(self.rel_ls) + (1 if self.rel_t else 0) + (1 if self.rel_ls else 0)
+
+    def links(self, r: dict[str, Any]) -> list[tuple[str, str]]:
+        """(label, rel) of the hubs a rule appears on."""
+        tids = _technique_ids(r.get("tags") or [], r.get("attack"))
+        out = [(f"More rules for {tid} ({len(self.technique[tid]):,})", self.rel_t[tid]) for tid in tids if tid in self.rel_t]
+        key = _logsource_key(r)
+        if key in self.rel_ls:
+            out.append((f"More rules for {_logsource_label(key)} ({len(self.logsource[key]):,})", self.rel_ls[key]))
+        return out
+
+
+def _hubs(indexed: list[dict[str, Any]], min_technique: int, min_logsource: int) -> _Hubs:
+    by_t: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_ls: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in indexed:
+        for tid in _technique_ids(r.get("tags") or [], r.get("attack")):
+            if re.fullmatch(r"T\d{4}(?:\.\d{3})?", tid):
+                by_t[tid].append(r)
+        key = _logsource_key(r)
+        if any(key):
+            by_ls[key].append(r)
+    technique = {t: rs for t, rs in sorted(by_t.items()) if min_technique > 0 and len(rs) >= min_technique}
+    logsource = {k: rs for k, rs in sorted(by_ls.items(), key=lambda kv: (-len(kv[1]), kv[0])) if min_logsource > 0 and len(rs) >= min_logsource}
+    rel_ls: dict[tuple[str, str], str] = {}
+    used: set[str] = set()
+    for product, cat in logsource:
+        # product-category, or the category alone when no product is set; a clash (rare) gets a stable -x suffix
+        # because the hubs are visited in a fixed order (count, then name).
+        s = "-".join(slug(x) for x in (product, cat) if x)
+        while s in used or s == "index":
+            s += "-x"
+        used.add(s)
+        rel_ls[(product, cat)] = f"ls/{s}.html"
+    return _Hubs(technique, logsource, {t: f"t/{t}.html" for t in technique}, rel_ls)
+
+
+def _hub_rows(rows: list[dict[str, Any]], lid_of: dict[str, str], page_of: dict[str, str], limit: int) -> list[dict[str, Any]]:
+    out = []
+    for r in rows[:limit]:
+        h = r["logic_hash"]
+        ls = r.get("logsource") or {}
+        out.append(
+            {
+                "lid": lid_of[h],
+                "page": page_of.get(h),
+                "title": r.get("title") or "",
+                "level": r.get("level") if r.get("level") in LEVELS else "",
+                "score": round(float(r.get("score") or 0)),
+                "logsource": _logsource_label((str(ls.get("product") or ""), str(ls.get("category") or ls.get("service") or ""))),
+                "n_independent": r.get("n_independent") or 1,
+                "text": r.get("yaml") is not None,
+                "validation": r.get("validation") or "",
+            }
+        )
+    return out
+
+
 def _conversion_summary(conv: Any) -> dict[str, Any]:
     if not isinstance(conv, dict) or not conv:
         return {"tested": False, "counts": {}, "targets": []}
     targets = sorted((str(k), str(v.get("status", "skipped") if isinstance(v, dict) else v)) for k, v in conv.items())
     return {"tested": True, "counts": dict(Counter(v for _k, v in targets)), "targets": targets}
+
+
+def source_quality(rows: list[dict[str, Any]]) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """Quality of each source, measured on the rules whose canonical copy it holds (each rule counted once): median
+    score, share that passes validation with no warning, share converted with field mappings (`ok`) per backend.
+    Returns the backends seen in the rows and, per source name, {"n", "score", "valid", "mapped": {backend: pct}}."""
+    by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    backends: set[str] = set()
+    for r in rows:
+        name = (r.get("canonical") or {}).get("source")
+        if name:
+            by_source[str(name)].append(r)
+        conv = r.get("conversion")
+        if isinstance(conv, dict):
+            backends.update(str(k) for k in conv)
+    order = sorted(backends)
+
+    def pct(k: int, n: int) -> int:
+        return math.floor(100 * k / n) if k < n else 100
+
+    out: dict[str, dict[str, Any]] = {}
+    for name, rs in by_source.items():
+        n = len(rs)
+        scores = sorted(float(r.get("score") or 0) for r in rs)
+        mid = n // 2
+        median = scores[mid] if n % 2 else (scores[mid - 1] + scores[mid]) / 2
+        mapped = {}
+        for b in order:
+            tested = [c[b] for r in rs if isinstance(c := r.get("conversion"), dict) and b in c]
+            ok = sum(1 for v in tested if (v.get("status") if isinstance(v, dict) else v) == "ok")
+            mapped[b] = pct(ok, len(tested)) if tested else None
+        out[name] = {
+            "n": n,
+            "score": round(median),
+            "valid": pct(sum(1 for r in rs if r.get("validation") == "ok"), n),
+            "mapped": mapped,
+        }
+    return order, out
 
 
 def licence_links(expression: str | None) -> list[dict[str, str | None]]:
@@ -421,7 +541,8 @@ def licence_links(expression: str | None) -> list[dict[str, str | None]]:
     whole = bundled_id(expression.strip())
     out: list[dict[str, str | None]] = []
     for i in [whole] if whole else spdx_ids(expression):
-        known = bundled_id(i) or (i if re.fullmatch(r"[A-Za-z][A-Za-z0-9.+-]*\d[A-Za-z0-9.+-]*", i) else None)
+        # ASCII digits only (SPDX ids); no digit before the first one, so a long digit run matches in linear time.
+        known = bundled_id(i) or (i if re.fullmatch(r"[A-Za-z][A-Za-z.+-]*[0-9][A-Za-z0-9.+-]*", i) else None)
         out.append({"id": i, "url": safe_url(link(known)) if known else None})
     return out
 
@@ -520,6 +641,8 @@ def _build_site(
     min_score: float = 70.0,
     max_pages: int = 10000,
     max_files: int = 20000,
+    hub_min_technique: int = HUB_MIN_TECHNIQUE,
+    hub_min_logsource: int = HUB_MIN_LOGSOURCE,
     attack: Path | None = None,
     build_epoch: int | None = None,
     trust: SignaturePolicy | None = None,
@@ -530,6 +653,8 @@ def _build_site(
     index_scope: "families" (searchable: the best rule of each family) or "all" (every non-junk rule).
     min_score / max_pages: static pages for the best family rules with score >= min_score (collections always get
     pages); max_files caps the total file count (Cloudflare Workers static assets / Pages allow 20,000).
+    hub_min_technique / hub_min_logsource: a hub page for each ATT&CK technique / log source with at least that
+    many searchable rules (0 = no hubs of that kind); hubs come out of the file budget before the rule pages.
     """
     t0 = time.monotonic()
     if theme not in THEMES:
@@ -643,10 +768,11 @@ def _build_site(
     prefix = next((k for k in (1, 2, 3) if detail_bytes / 16**k <= 200_000), 3)
     detail_shards = len({h[:prefix] for h in by_hash})
     static_assets = sorted(p for p in (HERE / "static").iterdir() if p.is_file())
-    # index.html, rule.html, attribution.html, ATTRIBUTION.md, NOTICE.md, sitemap.xml, changes.json, feed.xml,
+    # index.html, rule.html, 404.html, attribution.html, ATTRIBUTION.md, NOTICE.md, sitemap.xml, changes.json, feed.xml,
     # data/meta.json, data/attack.json, .well-known/security.txt
-    fixed = 11
-    other = len(static_assets) + fixed + len(shards) + len(facets) + math.ceil(len(indexed) / CHUNK) + detail_shards + len(cols)
+    fixed = 12
+    hubs = _hubs(indexed, hub_min_technique, hub_min_logsource)
+    other = len(static_assets) + fixed + len(shards) + len(facets) + math.ceil(len(indexed) / CHUNK) + detail_shards + len(cols) + hubs.files()
     must = {r["logic_hash"] for c in cols for it in c["items"] if (r := it["row"]) is not None}
     room = min(max_pages, max_files - other) - len(must)
     if room < 0:
@@ -782,6 +908,8 @@ def _build_site(
         attack_trademark=ATTACK_TRADEMARK,
         attack_terms_url=ATTACK_TERMS_URL,
         has_notice=src.notice is not None,
+        has_technique_hubs=bool(hubs.rel_t),
+        has_logsource_hubs=bool(hubs.rel_ls),
     )
     env.filters["licence_links"] = licence_links
     env.filters["safe_url"] = safe_url
@@ -790,7 +918,10 @@ def _build_site(
 
     def page(rel: str, template: str, **ctx: Any) -> None:
         depth = rel.count("/")
-        w.text(rel, env.get_template(template).render(rel=rel, up="../" * depth, canonical=f"{site_url}{base_url}{rel}", **ctx))
+        # The home page is linked as base_url/, so that is its canonical URL (not base_url/index.html: one URL per page).
+        # Same for the hub lists (t/, ls/).
+        url = f"{site_url}{base_url}{rel.removesuffix('index.html') if rel.endswith('/index.html') or rel == 'index.html' else rel}"
+        w.text(rel, env.get_template(template).render(rel=rel, up="../" * depth, canonical=url, **ctx))
 
     stats_ctx = {
         "rules": len(rows),
@@ -800,28 +931,114 @@ def _build_site(
         "sources": len(src.manifest.get("sources", [])),
     }
     top = [details[r["logic_hash"]] for r in indexed[:30] if r["logic_hash"] in details]
-    page("index.html", "index.html", stats=stats_ctx, collections=meta["collections"], top=top, top_products=meta["top_products"], levels=LEVELS[1:])
+    names = src.attack.get("techniques", {})
+    tactic_names = {short: v[1] for short, v in src.attack.get("tactics", {}).items()}
+
+    def tech_title(tid: str) -> str:
+        return f"{tid} {names[tid]}" if names.get(tid) else tid
+
+    hub_t_list = [(tid, hubs.rel_t[tid], len(rs), names.get(tid) or "") for tid, rs in hubs.technique.items()]
+    hub_ls_list = [(_logsource_label(k), hubs.rel_ls[k], len(rs), "") for k, rs in hubs.logsource.items()]
+    page(
+        "index.html",
+        "index.html",
+        stats=stats_ctx,
+        collections=meta["collections"],
+        top=top,
+        top_products=meta["top_products"],
+        levels=LEVELS[1:],
+        hub_techniques=sorted(hub_t_list, key=lambda x: (-x[2], x[0]))[:24],
+        hub_logsources=hub_ls_list[:24],
+    )
     page("rule.html", "dynamic.html")
+    # GitHub Pages (and Workers static assets) serve 404.html for unknown paths; links are absolute, so it works at any depth.
+    page("404.html", "404.html")
+    backends, quality = source_quality(rows)
     sources = [
-        {"name": x.get("name"), "url": safe_url(x.get("url")), "licence": x.get("licence"), "rules": x.get("rules"), "commit": x.get("commit")}
+        {
+            "name": x.get("name"),
+            "url": safe_url(x.get("url")),
+            "licence": x.get("licence"),
+            "rules": x.get("rules"),
+            "commit": x.get("commit"),
+            "q": quality.get(str(x.get("name"))),
+        }
         for x in src.manifest.get("sources", [])
     ]
-    page("attribution.html", "attribution.html", sources=sources, classes=meta["redistributed_classes"])
+    page("attribution.html", "attribution.html", sources=sources, classes=meta["redistributed_classes"], backends=backends)
     w.text("ATTRIBUTION.md", _attribution_md(src.manifest))
     w.text(".well-known/security.txt", project.security_txt(datetime.fromisoformat(built), f"{site_url}{base_url}.well-known/security.txt"))
     if src.notice is not None:
         w.text("NOTICE.md", src.notice)
     for h in sorted(paged, key=lambda h: (rank.get(h, 10**9), h)):
-        page(page_of[h], "rule.html", r=details[h])
+        page(page_of[h], "rule.html", r=details[h], hubs=hubs.links(by_hash[h]))
     for c in cols:
         page(f"c/{c['slug']}.html", "collection.html", c=c, lid_of=lid_of, page_of=page_of)
+
+    def levels_of(rs: list[dict[str, Any]]) -> list[tuple[str, int]]:
+        k = Counter(r.get("level") for r in rs)
+        return [(lv, k[lv]) for lv in reversed(LEVELS[1:]) if k[lv]]
+
+    for tid, rs in hubs.technique.items():
+        tactics: set[str] = set()
+        for r in rs:
+            for item in r.get("attack") or []:
+                if tid in (item.get("current_id"), item.get("original_id")):
+                    tactics.update(str(t) for t in item.get("tactics") or [] if isinstance(t, str))
+        by_ls = Counter(_logsource_key(r) for r in rs)
+        parent = tid.split(".")[0] if "." in tid else None
+        page(
+            hubs.rel_t[tid],
+            "hub.html",
+            kind="technique",
+            heading=tech_title(tid),
+            tid=tid,
+            query=tid.lower(),
+            total=len(rs),
+            rows=_hub_rows(rs, lid_of, page_of, HUB_ROWS),
+            levels_count=levels_of(rs),
+            tactics=sorted(tactic_names.get(t, t) for t in tactics),
+            breakdown=[(_logsource_label(k), hubs.rel_ls.get(k), n) for k, n in by_ls.most_common(12)],
+            breakdown_name="log source",
+            parent=(tech_title(parent), hubs.rel_t.get(parent)) if parent else None,
+            subs=[(tech_title(t), hubs.rel_t[t], len(hubs.technique[t])) for t in hubs.technique if t.startswith(tid + ".")],
+        )
+    for ls_key, rs in hubs.logsource.items():
+        by_t: Counter[str] = Counter()
+        for r in rs:
+            by_t.update(_technique_ids(r.get("tags") or [], r.get("attack")))
+        page(
+            hubs.rel_ls[ls_key],
+            "hub.html",
+            kind="logsource",
+            heading=_logsource_label(ls_key),
+            tid="",
+            query=" ".join(x for x in ls_key if x),
+            total=len(rs),
+            rows=_hub_rows(rs, lid_of, page_of, HUB_ROWS),
+            levels_count=levels_of(rs),
+            tactics=[],
+            breakdown=[(tech_title(t), hubs.rel_t.get(t), n) for t, n in by_t.most_common(15)],
+            breakdown_name="ATT&CK technique",
+            parent=None,
+            subs=[],
+        )
+    if hubs.rel_t:
+        page("t/index.html", "hubs.html", kind="technique", items=hub_t_list)
+    if hubs.rel_ls:
+        page("ls/index.html", "hubs.html", kind="logsource", items=hub_ls_list)
     urls = [
-        "index.html",
+        "",
         "attribution.html",
         *(f"c/{c['slug']}.html" for c in cols),
+        *(["t/"] if hubs.rel_t else []),
+        *(["ls/"] if hubs.rel_ls else []),
+        *hubs.rel_t.values(),
+        *hubs.rel_ls.values(),
         *(page_of[h] for h in sorted(paged, key=lambda h: (rank.get(h, 10**9), h))),
     ]
-    w.text("sitemap.xml", _sitemap(f"{site_url}{base_url}", urls, built[:10]))
+    for name, text in _sitemaps(f"{site_url}{base_url}", urls, built[:10]):
+        w.text(name, text)
     # What changed: changes.json (changes.py shape) and an Atom feed of it, for feed readers and scripts.
     from sigharvest.changes import KINDS, atom, empty, normalise, safe_text
 
@@ -889,6 +1106,8 @@ def build_site(
     min_score: float = 70.0,
     max_pages: int = 10000,
     max_files: int = 20000,
+    hub_min_technique: int = HUB_MIN_TECHNIQUE,
+    hub_min_logsource: int = HUB_MIN_LOGSOURCE,
     attack: Path | None = None,
     build_epoch: int | None = None,
     trust: SignaturePolicy | None = None,
@@ -912,6 +1131,8 @@ def build_site(
             min_score=min_score,
             max_pages=max_pages,
             max_files=max_files,
+            hub_min_technique=hub_min_technique,
+            hub_min_logsource=hub_min_logsource,
             attack=attack,
             build_epoch=build_epoch,
             trust=trust,
@@ -937,9 +1158,22 @@ def _attribution_md(manifest: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+SITEMAP_MAX = 50_000  # URLs per sitemap file (sitemaps.org protocol limit)
+
+
 def _sitemap(prefix: str, urls: Iterable[str], day: str) -> str:
     body = "".join(f"<url><loc>{xml_escape(prefix + u)}</loc><lastmod>{day}</lastmod></url>\n" for u in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}</urlset>\n'
+
+
+def _sitemaps(prefix: str, urls: Sequence[str], day: str, per_file: int = SITEMAP_MAX) -> list[tuple[str, str]]:
+    """sitemap.xml with every URL; over per_file URLs it becomes a sitemap index of sitemap-1.xml, sitemap-2.xml, ..."""
+    if len(urls) <= per_file:
+        return [("sitemap.xml", _sitemap(prefix, urls, day))]
+    parts = [(f"sitemap-{i + 1}.xml", _sitemap(prefix, urls[s : s + per_file], day)) for i, s in enumerate(range(0, len(urls), per_file))]
+    body = "".join(f"<sitemap><loc>{xml_escape(prefix + rel)}</loc><lastmod>{day}</lastmod></sitemap>\n" for rel, _ in parts)
+    index = f'<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{body}</sitemapindex>\n'
+    return [("sitemap.xml", index), *parts]
 
 
 # ------------------------------------------------------------------ CLI (registered by the main CLI)
@@ -958,6 +1192,12 @@ def site_command(
     min_score: float = typer.Option(70.0, "--min-score", help="Static pages for family-best rules with at least this score."),
     max_pages: int = typer.Option(10000, "--max-pages", help="Maximum static rule pages, including the always-published collection rules."),
     max_files: int = typer.Option(20000, "--max-files", help="File budget (Workers static assets / Pages: 20,000)."),
+    hub_min_technique: int = typer.Option(
+        HUB_MIN_TECHNIQUE, "--hub-min-technique", help="Hub page per ATT&CK technique with at least this many searchable rules (0: none)."
+    ),
+    hub_min_logsource: int = typer.Option(
+        HUB_MIN_LOGSOURCE, "--hub-min-logsource", help="Hub page per log source with at least this many searchable rules (0: none)."
+    ),
     limit: int | None = typer.Option(None, "--limit", help="Only the first N rules of the source (quick previews)."),
     theme: str = typer.Option("default", "--theme", help="Site theme; only default is available."),
     build_epoch: int | None = typer.Option(None, "--build-epoch", help="Unix timestamp for reproducible files; defaults to SOURCE_DATE_EPOCH or now."),
@@ -966,11 +1206,12 @@ def site_command(
     ),
 ) -> None:
     """Build the static rules site (search, rule pages, collections, embeddable cards). Writes files only."""
-    from rich.console import Console
+    from rich.markup import escape
 
+    from sigharvest.cli.common import SafeConsole
     from sigharvest.config import find_workspace
 
-    console = Console(soft_wrap=True)  # paths and the preview command stay on one line in pipes
+    console = SafeConsole(soft_wrap=True)  # paths and the preview command stay on one line in pipes
     ws = find_workspace()
     try:
         if save_collections is not None:
@@ -991,8 +1232,6 @@ def site_command(
                 console.print("not publishing an incomplete corpus (--allow-incomplete to publish it anyway)")
                 raise typer.Exit(1)
         if release is None and ws.db_path.exists():
-            from rich.markup import escape
-
             from sigharvest.runs import publish_refusal
 
             with _ro_session(ws.db_path) as s:
@@ -1015,10 +1254,12 @@ def site_command(
             min_score=min_score,
             max_pages=max_pages,
             max_files=max_files,
+            hub_min_technique=hub_min_technique,
+            hub_min_logsource=hub_min_logsource,
             build_epoch=build_epoch,
         )
     except SiteError as exc:
-        console.print(f"[red]{exc}[/]")
+        console.print(f"[red]{escape(str(exc))}[/]")
         raise typer.Exit(2) from exc
     console.print(st.summary(), markup=False)
     console.print(f"preview: python -m http.server -d {out} 8000, then open http://127.0.0.1:8000{base_url}", markup=False)

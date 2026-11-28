@@ -35,16 +35,17 @@ update; your data never leaves the machine.
 
 ## Quickstart
 
-You need Python 3.12+, Git and [uv](https://docs.astral.sh/uv/).
+You need Python 3.12+, Git and [uv](https://docs.astral.sh/uv/) (or [pipx](https://pipx.pypa.io/): `pipx install "sigharvest[convert]"`).
 
 <!-- doctest -->
 ```bash
-uv tool install "sigharvest[convert] @ git+https://github.com/threat-hunter-eu/sigharvest"
+uv tool install "sigharvest[convert]"
 sigharvest init ~/sigma && cd ~/sigma && sigharvest update   # first run: about 10 minutes
 sigharvest serve                                             # http://127.0.0.1:8799
 ```
 
-Prefer the terminal: `sigharvest search mimikatz`, `sigharvest export lsass --format splunk --out lsass.spl`.
+Development version from Git: `uv tool install "sigharvest[convert] @ git+https://github.com/threat-hunter-eu/sigharvest"`.
+Prefer the terminal: `sigharvest search mimikatz`, `sigharvest export lsass --product windows --format splunk --out lsass.spl`.
 Step by step, other SIEMs and the full nightly corpus: [Getting started](https://github.com/threat-hunter-eu/sigharvest/blob/main/docs/getting-started.md).
 
 ## Highlights
@@ -63,6 +64,7 @@ Screenshots of search, rule pages, export and coverage, and how the pipeline wor
 No install needed: the **[sigharvest-rules](https://github.com/threat-hunter-eu/sigharvest-rules/releases/latest)**
 nightly pack has the whole public corpus (about 1,200 sources), deduplicated, validated and split by licence. The
 first pack (`rules-2026-11-17`) lists 98,733 rules; 66,986 ship with their YAML. Every file: [Releases](https://github.com/threat-hunter-eu/sigharvest/blob/main/docs/releases.md).
+Search the latest pack in the browser, no install: **[threat-hunter-eu.github.io/sigharvest-rules](https://threat-hunter-eu.github.io/sigharvest-rules/)**.
 
 <!-- doctest: skip network (downloads a release) -->
 ```bash

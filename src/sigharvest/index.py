@@ -13,6 +13,8 @@ Score (0-100, higher is better), used to rank results that match equally well:
   metadata        10  complete Enterprise ATT&CK technique (4; syntax-only without a local catalog), level (2), author (2), description (2)
   freshness        5  modified/date within 2 years = 5, within 5 years = 3, older or unknown = 1
   junk           -20  synthetic, test fixture, foreign query, template, match-all, deprecated upstream (quality.py)
+  weak values    -15  weak_detection / -5 weak_branch: the condition can be met by weak values (quality_strength.py)
+  field names    -10  foreign_field_names: a Windows rule with dotted names from another schema (quality_fields.py)
 The result is clamped to 0-100.
 """
 
@@ -38,7 +40,7 @@ from sigharvest.attack_score import Context as AttackScoreContext
 from sigharvest.attack_score import credit as attack_metadata_credit
 from sigharvest.datasources import datasource_key, rule_datasources
 from sigharvest.identity import normalise_rule_id, placeholder_uuid
-from sigharvest.models import LogicGroup, Occurrence, RuleVersion, Source, TestResult
+from sigharvest.models import LogicGroup, Occurrence, RuleVersion, Source, TestResult, TestRun
 
 # The index only needs text (titles, field names, values for full-text search and quality flags), so scalars are
 # not type-resolved: BaseLoader keeps every scalar a string and is several times faster on 110k documents.
@@ -277,6 +279,22 @@ def canonical_version_ids(s: Session) -> set[int]:
     return {key[4] for key in best.values()}
 
 
+def current_validation_toolchain(s: Session) -> str | None:
+    """Validation toolchain of the newest validate run (None before the first run that recorded one).
+
+    A run records its toolchain before it validates anything, so after a pySigma/schema upgrade the newest run already
+    names the new toolchain even when it was interrupted; results from the old toolchain then index as "not tested".
+    """
+    params = s.scalars(select(TestRun.params).where(TestRun.stage == "validate").order_by(TestRun.id.desc()).limit(1)).first()
+    tc = (params or {}).get("toolchain")
+    return tc if isinstance(tc, str) and tc else None
+
+
+def validation_current(result_toolchain: str | None, current: str | None) -> bool:
+    """A stored validation counts only under the current toolchain; results without one predate fingerprints (kept)."""
+    return current is None or not result_toolchain or result_toolchain == current
+
+
 def rebuild(s: Session, progress: Callable[[str], None] | None = None, *, commit: bool = True, workers: int | None = None) -> int:
     """Rebuild the whole derived index (logic groups, families, near duplicates, overlap, FTS) in one transaction."""
     from sigharvest import index_delta, index_families, index_near
@@ -346,9 +364,10 @@ def rebuild(s: Session, progress: Callable[[str], None] | None = None, *, commit
     canonical_rows = [{"id": vid} for vid in canonical]
     for i in range(0, len(canonical_rows), 5000):
         s.execute(text("INSERT INTO index_canonical VALUES (:id)"), canonical_rows[i : i + 5000])
+    validate_toolchain = current_validation_toolchain(s)
     # Restrict before JSON extraction: historical/noncanonical result bodies can
     # dwarf the live canonical set on long-lived workspaces.
-    for vid, stage, target, status, covered, source_statuses in s.execute(
+    for vid, stage, target, status, covered, source_statuses, tc in s.execute(
         select(
             TestResult.version_id,
             TestResult.stage,
@@ -356,6 +375,7 @@ def rebuild(s: Session, progress: Callable[[str], None] | None = None, *, commit
             TestResult.status,
             TestResult.detail["covered_sources"],
             TestResult.detail["source_statuses"],
+            func.json_extract(TestResult.detail, "$.toolchain"),
         ).where(
             TestResult.stage.in_(["validate", "convert"]),
             TestResult.dataset == "",
@@ -365,6 +385,8 @@ def rebuild(s: Session, progress: Callable[[str], None] | None = None, *, commit
         if vid not in canonical:
             continue
         if stage == "validate":
+            if not validation_current(tc, validate_toolchain):
+                continue  # checked by an older parser/schema: "not tested" until validated again, never a stale "ok"
             validation[vid] = status
         else:
             conversion[vid][target] = {
@@ -466,6 +488,8 @@ def _write_groups(
     attack_context: AttackScoreContext,
 ) -> None:
     from sigharvest.quality import is_junk
+    from sigharvest.quality_fields import field_penalty
+    from sigharvest.quality_strength import strength_penalty
     from sigharvest.title_relevance import indexed_title
 
     batch: list[dict[str, Any]] = []
@@ -550,7 +574,9 @@ def _write_groups(
                     max(
                         0.0,
                         score(v, validation.get(v.id), len(conv), applicable.get(v.id, 0), n_indep, score_description, attack_context=attack_context)
-                        - (20.0 if junk else 0.0),
+                        - (20.0 if junk else 0.0)
+                        - strength_penalty(qflags)
+                        - field_penalty(qflags),
                     ),
                 ),
                 "quality_flags": qflags,
@@ -827,6 +853,10 @@ class GroupFilters:
     status: str | None = None
     tag: str | None = None
     source: str | None = None  # comma-separated union, exact repository names
+    # The copy that is shipped (exports): canonical source among these names, and the canonical document's own
+    # `license:` field (lowercase) not among these. Set by cli.common.with_licence_class(shipped=True).
+    canonical_source: tuple[str, ...] | None = None
+    exclude_rule_licence: tuple[str, ...] | None = None
     exclude_source: str | None = None
     source_only: bool = False
     datasource: str | None = None
@@ -844,6 +874,11 @@ class GroupFilters:
 def explicit_status(value: str | None, statuses: tuple[str, ...]) -> bool:
     """An explicit status filter for a hidden-by-default status overrides the default exclusion."""
     return bool(value) and any((norm.status(v) or v) in statuses for v in _choices(str(value)))
+
+
+def _like_literal(value: str) -> str:
+    """Escape LIKE wildcards so a filter value matches itself only; pair with ESCAPE '\\'."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _choices(value: str) -> list[str]:
@@ -920,8 +955,8 @@ def _base(
         add("coverage_tags", "EXISTS (SELECT 1 FROM json_each(g.tags) t JOIN json_each(:coverage_tags) wanted ON lower(t.value)=wanted.value)")
         params["coverage_tags"] = json.dumps(["attack." + t.lower() for t in f.coverage_tags.split(",")[:1000]])
     if f.tag:
-        add("tag", "lower(g.tags) LIKE :tag")
-        params["tag"] = f'%"{norm.tag(f.tag) or f.tag.lower()}%'
+        add("tag", "lower(g.tags) LIKE :tag ESCAPE '\\'")
+        params["tag"] = f'%"{_like_literal(norm.tag(f.tag) or f.tag.lower())}%'
     if f.source and skip != "source":
         from sigharvest.search_summary import source_members
 
@@ -932,6 +967,16 @@ def _base(
         else:
             add("source", "EXISTS (SELECT 1 FROM json_each(g.sources) r JOIN json_each(:source) selected ON r.value = selected.value)")
             params["source"] = json.dumps([v.strip() for v in f.source.split(",") if v.strip()])
+    if f.canonical_source is not None:
+        add("canonical_source", "g.canonical_source IN (SELECT value FROM json_each(:canonical_source))")
+        params["canonical_source"] = json.dumps(list(f.canonical_source))
+    if f.exclude_rule_licence:
+        add(
+            "exclude_rule_licence",
+            "lower(coalesce((SELECT v.rule_license FROM rule_versions v WHERE v.id = g.canonical_version_id), '')) "
+            "NOT IN (SELECT value FROM json_each(:exclude_rule_licence))",
+        )
+        params["exclude_rule_licence"] = json.dumps(list(f.exclude_rule_licence))
     if f.source_only:
         add("source_only", "g.n_sources = 1")
     if f.exclude_source:
@@ -952,8 +997,8 @@ def _base(
         )
         params["collection"] = f.collection
     if f.backend and skip != "backend":
-        add("backend", "g.converts LIKE :backend")
-        params["backend"] = f'%"{f.backend}"%'
+        add("backend", "g.converts LIKE :backend ESCAPE '\\'")
+        params["backend"] = f'%"{_like_literal(f.backend)}"%'
     if f.profile and skip != "profile":
         from sigharvest import profiles
 
@@ -964,8 +1009,8 @@ def _base(
     if not f.include_deprecated and skip != "status" and not explicit_status(f.status, ("deprecated", "unsupported")):
         add("deprecated", "coalesce(g.status, '') NOT IN ('deprecated', 'unsupported')")
     if f.flag:
-        add("flag", "g.quality_flags LIKE :flag")
-        params["flag"] = f'%"{f.flag}"%'
+        add("flag", "g.quality_flags LIKE :flag ESCAPE '\\'")
+        params["flag"] = f'%"{_like_literal(f.flag)}"%'
     elif not f.include_junk:
         add("junk", "g.junk = 0")
     aliases: dict[str, str] = {}

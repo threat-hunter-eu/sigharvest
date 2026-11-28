@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}{% if kind == 'technique' %}Sigma rules by MITRE ATT&CK technique{% else %}Sigma rules by log source{% endif %}{% endblock %}
+{% block description %}{% if kind == 'technique' %}Public Sigma detection rules grouped by MITRE ATT&CK technique: {{ items|length }} techniques, each with its best-ranked rules.{% else %}Public Sigma detection rules grouped by log source (product and category): {{ items|length }} log sources, each with its best-ranked rules.{% endif %}{% endblock %}
+{% block main %}
+<p class="crumbs"><a href="{{ base }}">rules</a> / {{ 'ATT&CK techniques' if kind == 'technique' else 'log sources' }}</p>
+<h1>{% if kind == 'technique' %}Sigma rules by ATT&amp;CK technique{% else %}Sigma rules by log source{% endif %}</h1>
+<p class="lead">{{ items|length }} {{ 'techniques' if kind == 'technique' else 'log sources' }} with public Sigma rules (one line per detection family).</p>
+<table class="list">
+<thead><tr><th scope="col">{{ 'technique' if kind == 'technique' else 'log source' }}</th><th scope="col">rules</th></tr></thead>
+<tbody>
+{% for label, rel, n, name in items %}
+<tr><td><a href="{{ base }}{{ rel }}">{% if kind == 'technique' %}{{ label }}{% if name %} {{ name }}{% endif %}{% else %}<code>{{ label }}</code>{% endif %}</a></td><td class="mono">{{ "{:,}".format(n) }}</td></tr>
+{% endfor %}
+</tbody>
+</table>
+{% endblock %}

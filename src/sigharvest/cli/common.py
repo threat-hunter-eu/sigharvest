@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+import re
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, NoReturn, ParamSpec, TypeVar
 
@@ -17,16 +18,41 @@ from sigharvest.lock import LockHeld
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from rich.console import ConsoleOptions, RenderableType
+    from rich.segment import Segment
+    from rich.text import Text
     from sqlalchemy.orm import Session
 
     from sigharvest.index import GroupFilters
     from sigharvest.query import Filters
 
+# C0/C1 controls except tab and newline. Rich drops only BEL, BS, VT, FF and CR, so an ESC from a rule tag, path,
+# detection key, error message or converted query would reach the terminal (CSI cursor moves, OSC title/link/clipboard).
+_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+class SafeConsole(Console):
+    """A Console that prints control characters as U+FFFD. Strings become Text in render_str (print, table cells,
+    measurement) and every renderable, nested ones included, goes through render, so untrusted text cannot carry
+    terminal escape sequences. Rich adds its own styling codes after this point; they are unaffected."""
+
+    def render_str(self, text: str, **kwargs: Any) -> Text:
+        return super().render_str(_CONTROLS.sub("\ufffd", text), **kwargs)
+
+    def render(self, renderable: RenderableType, options: ConsoleOptions | None = None) -> Iterable[Segment]:
+        from rich.text import Text
+
+        if isinstance(renderable, Text) and _CONTROLS.search(renderable.plain):
+            renderable = renderable.copy()
+            renderable.plain = _CONTROLS.sub("\ufffd", renderable.plain)  # same length: the spans keep their place
+        return super().render(renderable, options)
+
+
 # soft_wrap: messages are not re-wrapped by Rich (the terminal wraps long lines), so a path, URL or command in a
 # message is never split mid-word with a newline that breaks copy and paste. Tables still fit the terminal width.
-console = Console(soft_wrap=True)
+console = SafeConsole(soft_wrap=True)
 # Errors go to stderr and start with "error: " (docs/conventions.md).
-err_console = Console(stderr=True, soft_wrap=True)
+err_console = SafeConsole(stderr=True, soft_wrap=True)
 
 
 def error(markup: str) -> None:
@@ -83,9 +109,13 @@ def licence_class_option() -> Any:
     return typer.Option(None, "--licence-class", help=LICENCE_CLASS_HELP)
 
 
-def with_licence_class(s: Session, f: GroupFilters, wanted: str | None) -> GroupFilters:
+def with_licence_class(s: Session, f: GroupFilters, wanted: str | None, *, shipped: bool = False) -> GroupFilters:
     """Narrow f to rules with a copy in a source of this licence class (the web UI's `licence` filter), combined
-    with any source filter. --licence only matches the rare `license:` field written in a rule document."""
+    with any source filter. --licence only matches the rare `license:` field written in a rule document.
+
+    shipped=True (export): the copy that is written must itself have this licence class, so the canonical copy
+    must come from a source of the class and its own `license:` field must not narrow it to a stricter class
+    (export.effective_licence). A rule whose only copy of the class is not canonical is left out."""
     if not wanted:
         return f
     cls = wanted.strip().lower()
@@ -98,7 +128,25 @@ def with_licence_class(s: Session, f: GroupFilters, wanted: str | None) -> Group
     names = set(sources_by_class(s).get(cls, []))
     if f.source:
         names &= {v.strip() for v in f.source.split(",") if v.strip()}
-    return replace(f, source=",".join(sorted(names)) or "\x00none")
+    out = replace(f, source=",".join(sorted(names)) or "\x00none")
+    if not shipped:
+        return out
+    from sqlalchemy import text
+
+    from sigharvest.licensing import narrows
+
+    own = s.execute(
+        text(
+            "SELECT DISTINCT v.rule_license FROM logic_groups g JOIN rule_versions v ON v.id = g.canonical_version_id WHERE coalesce(v.rule_license, '') != ''"
+        )
+    ).scalars()
+    stricter = {str(lic).lower() for lic in own if narrows(str(lic), _class_example(cls))}
+    return replace(out, canonical_source=tuple(sorted(names)), exclude_rule_licence=tuple(sorted(stricter)) or None)
+
+
+def _class_example(cls: str) -> str | None:
+    """A licence id of this class, to compare a rule's own `license:` against with licensing.narrows."""
+    return {"permissive": "MIT", "copyleft": "GPL-3.0-only", "restricted": "LicenseRef-restricted", "none": None}[cls]
 
 
 @contextmanager
@@ -128,7 +176,8 @@ R = TypeVar("R")
 
 def _remove_lease_skeleton(root: Path) -> None:
     """A command that failed in a workspace folder it created (init --from-release with a bad pack) leaves no empty
-    folder behind. Only the lease's own files are removed, and only when nothing else is there."""
+    folder behind. Only the lease's own files are removed, and only when nothing else is there. The caller holds the
+    lease: a writer waiting on the unlinked file sees it is gone and reopens the path (UpdateLock.acquire)."""
     data = root / "data"
     guard = data / "sigharvest.lock"
     try:
@@ -179,13 +228,14 @@ def mutation_command(
                 if workspace_arg is not None:
                     ws = Workspace(Path(values[workspace_arg] or os.environ.get("SIGHARVEST_HOME") or ".").resolve())
                     existed = ws.root.exists()
-                try:
-                    with mutation_lease(ws, timeout=float(values[wait_arg] or 0) if wait_arg else 0):
+                with mutation_lease(ws, timeout=float(values[wait_arg] or 0) if wait_arg else 0):
+                    try:
                         return fn(*args, **kwargs)
-                except BaseException:
-                    if not existed:
-                        _remove_lease_skeleton(ws.root)
-                    raise
+                    except BaseException:
+                        # Only the holder cleans up, before it releases: a refused command never created these files.
+                        if not existed:
+                            _remove_lease_skeleton(ws.root)
+                        raise
             except LockHeld as exc:
                 error(escape(str(exc)))
                 raise typer.Exit(2) from None

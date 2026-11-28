@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from sigharvest import collections as col
 from sigharvest.models import LogicGroup
 from sigharvest.release import build as build_release
 from sigharvest.site import SiteError, build_site, collections_snapshot, site_command, tokens
-from sigharvest.site.build import HERE, safe_url, shard_key
+from sigharvest.site.build import HERE, _sitemaps, licence_links, safe_url, shard_key, source_quality
 from tests.helpers import reseal, set_licence
 from tests.test_collections import _setup
 
@@ -101,6 +102,7 @@ def test_site_from_workspace(tmp_path: Path) -> None:
     for rel in (
         "index.html",
         "rule.html",
+        "404.html",
         "attribution.html",
         "ATTRIBUTION.md",
         "sitemap.xml",
@@ -114,10 +116,20 @@ def test_site_from_workspace(tmp_path: Path) -> None:
     meta = json.loads((root / "data/meta.json").read_text())
     assert meta["rules"] == 5 and meta["collections"] == [["ransom note", "ransom-note", 1]]
     assert len(list((root / "r").glob("*.html"))) == 5
+    # unknown paths get the site's own 404 page (absolute links, not indexed); scrollable rule text is keyboard-reachable
+    missing = (root / "404.html").read_text()
+    assert 'name="robots" content="noindex"' in missing and 'href="/rules/"' in missing
+    shown = [p.read_text() for p in (root / "r").glob("*.html")]
+    assert all(p.count('tabindex="0"') == p.count("<pre ") for p in shown)
+    assert not any("<aside" in p for p in shown)
     page = (root / "c/ransom-note.html").read_text()
     assert "&lt;b&gt;bold&lt;/b&gt;" in page and "&lt;i&gt;why&lt;/i&gt;" in page and "<b>bold" not in page
     sitemap = (root / "sitemap.xml").read_text()
     assert "https://example.org/rules/c/ransom-note.html" in sitemap and sitemap.count("<loc>") == 2 + 1 + 5
+    # the home page is listed and canonical as the base URL, never as .../index.html (one URL per page)
+    assert "<loc>https://example.org/rules/</loc>" in sitemap and "index.html" not in sitemap
+    assert '<link rel="canonical" href="https://example.org/rules/">' in (root / "index.html").read_text()
+    assert '<link rel="canonical" href="https://example.org/rules/attribution.html">' in (root / "attribution.html").read_text()
     # rebuilding replaces the folder; a foreign non-empty folder is refused
     build_site(ws.root, out, min_score=0, collections=[])  # type: ignore[attr-defined]
     assert not (root / "c").exists()
@@ -183,7 +195,7 @@ def test_hostile_text_is_neutralised_in_static_html_and_json(tmp_path: Path) -> 
     page = next((root / "r").glob("*.html")).read_text()
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and "&lt;/code&gt;&lt;/pre&gt;&lt;script&gt;alert(5)" in page
     # the embed snippet shown for copying never carries rule text
-    snippet = re.search(r'id="embed-[0-9a-f]+"><code>(.*?)</code>', page, re.S)
+    snippet = re.search(r'id="embed-[0-9a-f]+"[^>]*><code>(.*?)</code>', page, re.S)
     assert snippet and "alert" not in snippet.group(1)
     for p in (root / "data").rglob("*.json"):
         raw = p.read_text(encoding="utf-8")
@@ -361,6 +373,51 @@ def test_attack_sidecar_valid_projection_and_duplicate_key_rejection(tmp_path):
         _load_attack(path)
 
 
+def test_sitemap_becomes_an_index_over_the_per_file_limit() -> None:
+    prefix, urls = "https://example.org/rules/", ["", *(f"r/{i}.html" for i in range(5))]
+    assert [rel for rel, _ in _sitemaps(prefix, urls, "2026-01-02", per_file=6)] == ["sitemap.xml"]
+    files = dict(_sitemaps(prefix, urls, "2026-01-02", per_file=4))
+    assert list(files) == ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]
+    assert "<sitemapindex" in files["sitemap.xml"] and files["sitemap.xml"].count("<sitemap>") == 2
+    assert "<loc>https://example.org/rules/sitemap-2.xml</loc>" in files["sitemap.xml"]
+    assert files["sitemap-1.xml"].count("<url>") == 4 and files["sitemap-2.xml"].count("<url>") == 2
+    assert "<loc>https://example.org/rules/</loc>" in files["sitemap-1.xml"]
+
+
+def test_source_quality_counts_each_rule_once_under_its_canonical_source() -> None:
+    def row(src: str, score: float, validation: str, **conv: str) -> dict[str, object]:
+        return {"canonical": {"source": src}, "score": score, "validation": validation, "conversion": {k: {"status": v} for k, v in conv.items()}}
+
+    rows = [
+        row("a", 80, "ok", splunk="ok", sqlite="raw"),
+        row("a", 40, "warning", splunk="error", sqlite="ok"),
+        row("a", 60, "ok", splunk="ok"),
+        row("b", 10, "error"),
+        {"score": 99, "validation": "ok"},  # no canonical copy: not attributed to any source
+    ]
+    backends, q = source_quality(rows)
+    assert backends == ["splunk", "sqlite"]
+    assert q["a"] == {"n": 3, "score": 60, "valid": 66, "mapped": {"splunk": 66, "sqlite": 50}}
+    assert q["b"] == {"n": 1, "score": 10, "valid": 0, "mapped": {"splunk": None, "sqlite": None}}
+    assert source_quality([row("c", 1, "ok"), row("c", 4, "ok")])[1]["c"]["score"] == 2  # even count: mean of the middle two, rounded
+
+
+def test_attribution_page_shows_source_quality(tmp_path: Path) -> None:
+    rel, _ws = _release(tmp_path, "MIT")
+    rows = _rows(rel)
+    for r in rows:
+        r["conversion"] = {"splunk": {"status": "ok"}}
+    _write_rows(rel, rows)
+    out = tmp_path / "site"
+    build_site(rel, out, min_score=0)
+    page = (out / "rules" / "attribution.html").read_text()
+    assert '<th scope="col" class="opt">canonical</th>' in page and '<th scope="col" class="opt">splunk</th>' in page
+    assert '<td class="opt mono">100%</td>' in page
+    parser = _Tags()
+    parser.feed(page)
+    assert parser.bad == []
+
+
 def test_licences_link_to_their_text_and_footer_names_corrections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """DRL item 3 / CC-BY §3(a)(1)(C): the licence text or its URI next to the rule; ATT&CK designation, the
     non-affiliation line and the correction/removal channel (configurable repository) on every page."""
@@ -410,3 +467,80 @@ def test_project_pages_base_path_links_resolve(tmp_path: Path) -> None:
         assert path.startswith("/sigharvest/") and not path.startswith("/sigharvest/sigharvest/"), link
         target = root / path.removeprefix("/sigharvest/")
         assert (target / "index.html" if path.endswith("/") else target).is_file(), link
+
+
+def test_hostile_release_error_is_printed_without_markup_or_controls(tmp_path: Path) -> None:
+    rel = tmp_path / "rel"
+    rel.mkdir()
+    (rel / "manifest.json").write_text(json.dumps({"format": "\x1b[2J[link=https://evil.example]fix[/link] [/x]"}))
+    with gzip.open(rel / "rules.jsonl.gz", "wt") as fh:
+        fh.write("")
+    (rel / "ATTRIBUTION.md").write_text("fixture")
+    reseal(rel)
+    app = typer.Typer()
+    site_app = typer.Typer()
+    app.add_typer(site_app, name="site")
+    site_app.command("build")(site_command)
+    res = CliRunner().invoke(app, ["site", "build", str(tmp_path / "out"), "--release", str(rel)])
+    assert res.exit_code == 2, res.output
+    assert "\x1b" not in res.output and "�[2J[link=https://evil.example]fix[/link] [/x]" in res.output
+
+
+def test_licence_links_is_linear_on_a_long_unknown_id() -> None:
+    # A letter, a long digit run and one out-of-class character backtracked quadratically (about 10 s at 20k digits).
+    start = time.perf_counter()
+    assert licence_links("a" + "1" * 20_000 + "!") == [{"id": "a" + "1" * 20_000 + "!", "url": None}]
+    assert time.perf_counter() - start < 1.0
+    # The id shape that gets an SPDX link is unchanged: a letter first, a digit somewhere after it.
+    for i in ("Foo-2.0", "x2", "a.1+b"):
+        assert licence_links(i) == [{"id": i, "url": f"https://spdx.org/licenses/{i}.html"}]
+    for i in ("1BSD", "a1!", "Foo-only", "LicenseRef-x"):
+        assert licence_links(i) == [{"id": i, "url": None}]
+
+
+def test_hub_pages_per_technique_and_logsource(tmp_path: Path) -> None:
+    rel, _ = _release(tmp_path)
+    rows = _rows(rel)
+    for i, r in enumerate(rows):
+        r.pop("attack", None)
+        r["tags"] = ["attack.execution", "attack.t1059.001"] if i < 3 else ["attack.t1059"]
+        r["logsource"] = (
+            {"product": "windows", "category": "process_creation", "service": None} if i < 4 else {"product": HOSTILE, "category": "x", "service": None}
+        )
+    _write_rows(rel, rows)
+    out = tmp_path / "site"
+    full = build_site(rel, out, min_score=0, hub_min_technique=2, hub_min_logsource=1, base_url="/sigharvest/")
+    root = out / "sigharvest"
+    assert sorted(p.name for p in (root / "t").iterdir()) == ["T1059.001.html", "T1059.html", "index.html"]
+    ls_pages = sorted(p.name for p in (root / "ls").iterdir())
+    assert "windows-process-creation.html" in ls_pages and "index.html" in ls_pages and len(ls_pages) == 3
+    hub = (root / "t/T1059.001.html").read_text()
+    assert "Sigma rules for T1059.001" in hub and "3 unique Sigma rules" in hub
+    assert '<link rel="canonical" href="https://example.org/sigharvest/t/T1059.001.html">' in hub
+    assert 'href="/sigharvest/ls/windows-process-creation.html"' in hub and "https://attack.mitre.org/techniques/T1059/001/" in hub
+    assert 'href="/sigharvest/t/T1059.html"' in hub  # parent technique
+    assert 'href="/sigharvest/t/T1059.001.html"' in (root / "t/T1059.html").read_text()  # sub-technique
+    assert '<link rel="canonical" href="https://example.org/sigharvest/t/">' in (root / "t/index.html").read_text()
+    # hostile product: escaped in the page, sanitised in the file name
+    for p in (root / "ls").iterdir():
+        text = p.read_text()
+        assert "<script>alert" not in text and "<img src=x" not in text
+        tags = _Tags()
+        tags.feed(text)
+        assert not tags.bad, (p, tags.bad)
+    assert all(re.fullmatch(r"[a-z0-9-]+\.html", p.name) for p in (root / "ls").iterdir())
+    # rule pages link to their hubs, home and nav link to the lists, the sitemap lists every hub
+    shown = "".join(p.read_text() for p in (root / "r").glob("*.html"))
+    assert "More rules for T1059.001 (3)" in shown and "More rules for windows / process_creation (4)" in shown
+    home = (root / "index.html").read_text()
+    assert 'href="/sigharvest/t/"' in home and 'href="/sigharvest/ls/"' in home
+    sitemap = (root / "sitemap.xml").read_text()
+    for u in ("t/", "ls/", "t/T1059.001.html", "t/T1059.html", "ls/windows-process-creation.html"):
+        assert f"<loc>https://example.org/sigharvest/{u}</loc>" in sitemap, u
+    assert "index.html" not in sitemap
+    # hubs come out of the file budget before the rule pages; 0 turns them off
+    st = build_site(rel, tmp_path / "b", min_score=0, hub_min_technique=2, hub_min_logsource=1, max_files=full.files - 1)
+    assert st.files == full.files - 1 and st.pages == full.pages - 1
+    off = build_site(rel, tmp_path / "c", min_score=0, hub_min_technique=0, hub_min_logsource=0)
+    assert not (off.root / "rules/t").exists() and not (off.root / "rules/ls").exists() and off.files == full.files - 6  # 2 + 2 hubs, 2 lists
+    assert "techniques</a>" not in (off.root / "rules/index.html").read_text()
