@@ -49,7 +49,7 @@ OUT/rules/r/<lid>.html          static rule pages (collections + best family rul
 OUT/rules/c/<slug>.html         collection pages
 OUT/rules/attribution.html      sources and licences (+ ATTRIBUTION.md), linked from every footer; per-source quality
                                 (canonical rules, median score, % valid, % field-mapped conversion per backend)
-OUT/rules/sitemap.xml           every generated HTML page
+OUT/rules/sitemap.xml           every generated HTML page (the home page as rules/; over 50,000 URLs a sitemap index of sitemap-N.xml)
 OUT/rules/changes.json          every new, changed and removed rule (the release's changes.json, or the last update's report)
 OUT/rules/feed.xml              the same as an Atom feed (linked from every page head; the first 200 entries, full counts in its subtitle)
 OUT/rules/data/meta.json        counts, dictionaries, shard layout

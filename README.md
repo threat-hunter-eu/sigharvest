@@ -64,6 +64,7 @@ Screenshots of search, rule pages, export and coverage, and how the pipeline wor
 No install needed: the **[sigharvest-rules](https://github.com/threat-hunter-eu/sigharvest-rules/releases/latest)**
 nightly pack has the whole public corpus (about 1,200 sources), deduplicated, validated and split by licence. The
 first pack (`rules-2026-11-17`) lists 98,733 rules; 66,986 ship with their YAML. Every file: [Releases](https://github.com/threat-hunter-eu/sigharvest/blob/main/docs/releases.md).
+Search the latest pack in the browser, no install: **[threat-hunter-eu.github.io/sigharvest-rules](https://threat-hunter-eu.github.io/sigharvest-rules/)**.
 
 <!-- doctest: skip network (downloads a release) -->
 ```bash

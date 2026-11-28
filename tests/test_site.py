@@ -19,7 +19,7 @@ from sigharvest import collections as col
 from sigharvest.models import LogicGroup
 from sigharvest.release import build as build_release
 from sigharvest.site import SiteError, build_site, collections_snapshot, site_command, tokens
-from sigharvest.site.build import HERE, licence_links, safe_url, shard_key, source_quality
+from sigharvest.site.build import HERE, _sitemaps, licence_links, safe_url, shard_key, source_quality
 from tests.helpers import reseal, set_licence
 from tests.test_collections import _setup
 
@@ -126,6 +126,10 @@ def test_site_from_workspace(tmp_path: Path) -> None:
     assert "&lt;b&gt;bold&lt;/b&gt;" in page and "&lt;i&gt;why&lt;/i&gt;" in page and "<b>bold" not in page
     sitemap = (root / "sitemap.xml").read_text()
     assert "https://example.org/rules/c/ransom-note.html" in sitemap and sitemap.count("<loc>") == 2 + 1 + 5
+    # the home page is listed and canonical as the base URL, never as .../index.html (one URL per page)
+    assert "<loc>https://example.org/rules/</loc>" in sitemap and "index.html" not in sitemap
+    assert '<link rel="canonical" href="https://example.org/rules/">' in (root / "index.html").read_text()
+    assert '<link rel="canonical" href="https://example.org/rules/attribution.html">' in (root / "attribution.html").read_text()
     # rebuilding replaces the folder; a foreign non-empty folder is refused
     build_site(ws.root, out, min_score=0, collections=[])  # type: ignore[attr-defined]
     assert not (root / "c").exists()
@@ -367,6 +371,17 @@ def test_attack_sidecar_valid_projection_and_duplicate_key_rejection(tmp_path):
     path.write_text(payload.replace('"id": "T1003"', '"id": "T1003", "id": "T1003"'))
     with pytest.raises(SiteError):
         _load_attack(path)
+
+
+def test_sitemap_becomes_an_index_over_the_per_file_limit() -> None:
+    prefix, urls = "https://example.org/rules/", ["", *(f"r/{i}.html" for i in range(5))]
+    assert [rel for rel, _ in _sitemaps(prefix, urls, "2026-01-02", per_file=6)] == ["sitemap.xml"]
+    files = dict(_sitemaps(prefix, urls, "2026-01-02", per_file=4))
+    assert list(files) == ["sitemap.xml", "sitemap-1.xml", "sitemap-2.xml"]
+    assert "<sitemapindex" in files["sitemap.xml"] and files["sitemap.xml"].count("<sitemap>") == 2
+    assert "<loc>https://example.org/rules/sitemap-2.xml</loc>" in files["sitemap.xml"]
+    assert files["sitemap-1.xml"].count("<url>") == 4 and files["sitemap-2.xml"].count("<url>") == 2
+    assert "<loc>https://example.org/rules/</loc>" in files["sitemap-1.xml"]
 
 
 def test_source_quality_counts_each_rule_once_under_its_canonical_source() -> None:
