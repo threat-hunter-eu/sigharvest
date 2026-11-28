@@ -496,3 +496,51 @@ def test_licence_links_is_linear_on_a_long_unknown_id() -> None:
         assert licence_links(i) == [{"id": i, "url": f"https://spdx.org/licenses/{i}.html"}]
     for i in ("1BSD", "a1!", "Foo-only", "LicenseRef-x"):
         assert licence_links(i) == [{"id": i, "url": None}]
+
+
+def test_hub_pages_per_technique_and_logsource(tmp_path: Path) -> None:
+    rel, _ = _release(tmp_path)
+    rows = _rows(rel)
+    for i, r in enumerate(rows):
+        r.pop("attack", None)
+        r["tags"] = ["attack.execution", "attack.t1059.001"] if i < 3 else ["attack.t1059"]
+        r["logsource"] = (
+            {"product": "windows", "category": "process_creation", "service": None} if i < 4 else {"product": HOSTILE, "category": "x", "service": None}
+        )
+    _write_rows(rel, rows)
+    out = tmp_path / "site"
+    full = build_site(rel, out, min_score=0, hub_min_technique=2, hub_min_logsource=1, base_url="/sigharvest/")
+    root = out / "sigharvest"
+    assert sorted(p.name for p in (root / "t").iterdir()) == ["T1059.001.html", "T1059.html", "index.html"]
+    ls_pages = sorted(p.name for p in (root / "ls").iterdir())
+    assert "windows-process-creation.html" in ls_pages and "index.html" in ls_pages and len(ls_pages) == 3
+    hub = (root / "t/T1059.001.html").read_text()
+    assert "Sigma rules for T1059.001" in hub and "3 unique Sigma rules" in hub
+    assert '<link rel="canonical" href="https://example.org/sigharvest/t/T1059.001.html">' in hub
+    assert 'href="/sigharvest/ls/windows-process-creation.html"' in hub and "https://attack.mitre.org/techniques/T1059/001/" in hub
+    assert 'href="/sigharvest/t/T1059.html"' in hub  # parent technique
+    assert 'href="/sigharvest/t/T1059.001.html"' in (root / "t/T1059.html").read_text()  # sub-technique
+    assert '<link rel="canonical" href="https://example.org/sigharvest/t/">' in (root / "t/index.html").read_text()
+    # hostile product: escaped in the page, sanitised in the file name
+    for p in (root / "ls").iterdir():
+        text = p.read_text()
+        assert "<script>alert" not in text and "<img src=x" not in text
+        tags = _Tags()
+        tags.feed(text)
+        assert not tags.bad, (p, tags.bad)
+    assert all(re.fullmatch(r"[a-z0-9-]+\.html", p.name) for p in (root / "ls").iterdir())
+    # rule pages link to their hubs, home and nav link to the lists, the sitemap lists every hub
+    shown = "".join(p.read_text() for p in (root / "r").glob("*.html"))
+    assert "More rules for T1059.001 (3)" in shown and "More rules for windows / process_creation (4)" in shown
+    home = (root / "index.html").read_text()
+    assert 'href="/sigharvest/t/"' in home and 'href="/sigharvest/ls/"' in home
+    sitemap = (root / "sitemap.xml").read_text()
+    for u in ("t/", "ls/", "t/T1059.001.html", "t/T1059.html", "ls/windows-process-creation.html"):
+        assert f"<loc>https://example.org/sigharvest/{u}</loc>" in sitemap, u
+    assert "index.html" not in sitemap
+    # hubs come out of the file budget before the rule pages; 0 turns them off
+    st = build_site(rel, tmp_path / "b", min_score=0, hub_min_technique=2, hub_min_logsource=1, max_files=full.files - 1)
+    assert st.files == full.files - 1 and st.pages == full.pages - 1
+    off = build_site(rel, tmp_path / "c", min_score=0, hub_min_technique=0, hub_min_logsource=0)
+    assert not (off.root / "rules/t").exists() and not (off.root / "rules/ls").exists() and off.files == full.files - 6  # 2 + 2 hubs, 2 lists
+    assert "techniques</a>" not in (off.root / "rules/index.html").read_text()

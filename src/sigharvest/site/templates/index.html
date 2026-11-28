@@ -34,6 +34,17 @@
 <ul class="cols">{% for c in collections %}<li><a href="{{ base }}c/{{ c[1] }}.html">{{ c[0] }}<small>{{ c[2] }} rule{{ '' if c[2] == 1 else 's' }}</small></a></li>{% endfor %}</ul>
 {% else %}<h2 id="collections">Collections</h2><p class="muted">No collections published yet.</p>{% endif %}
 
+{% if hub_techniques %}
+<h2 id="techniques">Browse by ATT&amp;CK technique</h2>
+<ul class="chips">{% for t in hub_techniques %}<li><a href="{{ base }}{{ t[1] }}">{{ t[0] }}{% if t[3] %} {{ t[3] }}{% endif %} ({{ "{:,}".format(t[2]) }})</a></li>{% endfor %}</ul>
+<p><a href="{{ base }}t/">All techniques &rarr;</a></p>
+{% endif %}
+{% if hub_logsources %}
+<h2 id="logsources">Browse by log source</h2>
+<ul class="chips">{% for t in hub_logsources %}<li><a href="{{ base }}{{ t[1] }}">{{ t[0] }} ({{ "{:,}".format(t[2]) }})</a></li>{% endfor %}</ul>
+<p><a href="{{ base }}ls/">All log sources &rarr;</a></p>
+{% endif %}
+
 <section id="top">
 <h2>Best-ranked rules</h2>
 <ol class="results">

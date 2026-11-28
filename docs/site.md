@@ -32,6 +32,7 @@ Options:
 | `--all` | off | search every non-junk rule instead of the best rule of each family |
 | `--min-score` / `--max-pages` | 70 / 10000 | static HTML pages for the best family rules with at least this score (collection rules always get one) |
 | `--max-files` | 20000 | file budget (Cloudflare Workers static assets and Pages allow 20,000 files) |
+| `--hub-min-technique` / `--hub-min-logsource` | 3 / 20 | a hub page per ATT&CK technique / log source with at least this many searchable rules; `0` for none. Hubs come out of the file budget before rule pages |
 | `--limit N` | all | only the first N rules (quick previews) |
 
 From Python: `sigharvest.site.build_site(source, out, collections=None, theme="default", base_url="/rules/", limit=None, ...)`.
@@ -47,6 +48,10 @@ OUT/rules/index.html            search page (the 30 best rules are listed in the
 OUT/rules/rule.html?l=<lid>     any rule, rendered in the browser from its detail shard
 OUT/rules/r/<lid>.html          static rule pages (collections + best family rules), with SEO meta
 OUT/rules/c/<slug>.html         collection pages
+OUT/rules/t/<TID>.html          hub per ATT&CK technique: its best 250 rules (one per family), levels, log sources,
+                                parent and sub-techniques, a search link for the rest; t/ lists every technique hub
+OUT/rules/ls/<slug>.html        hub per log source (product-category, or the category alone): best rules and top
+                                techniques; ls/ lists them. Rule pages link to their hubs ("Related rules")
 OUT/rules/attribution.html      sources and licences (+ ATTRIBUTION.md), linked from every footer; per-source quality
                                 (canonical rules, median score, % valid, % field-mapped conversion per backend)
 OUT/rules/sitemap.xml           every generated HTML page (the home page as rules/; over 50,000 URLs a sitemap index of sitemap-N.xml)
