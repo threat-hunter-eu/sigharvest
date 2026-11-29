@@ -170,6 +170,7 @@ Release assets are a flat folder. Every file is listed in `SHA256SUMS`.
 | `sigharvest-rules-copyleft.zip` | the same for copyleft licences (GPL, LGPL, MPL, ...), kept in a separate archive |
 | `provenance.json.gz` | per published rule: source, commit, path, licence, author, content hash |
 | `attack-navigator-layer.json` | ATT&CK Navigator layer (technique -> rule count) |
+| `attack.json` | the pinned reduced ATT&CK catalog (technique and tactic names; the site reads it), when the workspace has it |
 | `changes.json` | `{previous, new[], changed[], removed[]}` compared with `--previous` (`previous` is the old `content_id`) |
 | `manifest.json` | `format`, `content_id`, `created`, sigharvest and pySigma versions, redistributed classes, `counts` (`rules`, `with_yaml`, `metadata_only`, per licence class), `sources[]` |
 | `stats.json` | small summary for the `data` branch |

@@ -544,3 +544,35 @@ def test_hub_pages_per_technique_and_logsource(tmp_path: Path) -> None:
     off = build_site(rel, tmp_path / "c", min_score=0, hub_min_technique=0, hub_min_logsource=0)
     assert not (off.root / "rules/t").exists() and not (off.root / "rules/ls").exists() and off.files == full.files - 6  # 2 + 2 hubs, 2 lists
     assert "techniques</a>" not in (off.root / "rules/index.html").read_text()
+
+
+def test_release_ships_the_attack_catalog_and_hubs_show_technique_names(tmp_path: Path) -> None:
+    from sigharvest.attack import cached_matrix, matrix_from_data
+    from tests.helpers import seed_attack
+
+    _repo, ws, S = _setup(tmp_path)
+    seed_attack(ws)
+    with S() as s:
+        build_release(s, tmp_path / "rel")
+    rel = tmp_path / "rel"
+    # attack.json: the workspace catalog, byte-stable, listed in SHA256SUMS (the site reads it as a verified sidecar)
+    shipped = json.loads((rel / "attack.json").read_text(encoding="utf-8"))
+    assert matrix_from_data(shipped) == cached_matrix(ws)
+    assert any(line.endswith("  attack.json") for line in (rel / "SHA256SUMS").read_text().splitlines())
+    with S() as s:
+        build_release(s, tmp_path / "again")
+    assert (tmp_path / "again" / "attack.json").read_bytes() == (rel / "attack.json").read_bytes()
+    rows = _rows(rel)
+    for i, r in enumerate(rows):
+        r["tags"] = ["attack.execution", "attack.t1059.001"] if i < 3 else ["attack.t1086"]  # T1086: revoked -> T1059.001
+    _write_rows(rel, rows)
+    build_site(rel, tmp_path / "site", min_score=0, hub_min_technique=2, hub_min_logsource=0)
+    root = tmp_path / "site" / "rules"
+    hub = (root / "t/T1059.001.html").read_text()
+    assert "<title>Sigma rules for T1059.001 PowerShell" in hub and "5 unique Sigma rules" in hub
+    assert "T1059.001 PowerShell" in (root / "t/index.html").read_text()
+    # a release built without the catalog has no attack.json and the hubs fall back to the ID
+    (ws.cache / "attack" / next(p.name for p in (ws.cache / "attack").iterdir())).unlink()
+    with S() as s:
+        build_release(s, tmp_path / "bare")
+    assert not (tmp_path / "bare" / "attack.json").exists()
