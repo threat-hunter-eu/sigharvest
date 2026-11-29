@@ -9,6 +9,7 @@
 | `index.json.gz` | compact metadata for search front ends |
 | `provenance.json.gz` | canonical copy, sources and licence of every rule |
 | `attack-navigator-layer.json` | tagged rule families per ATT&CK technique |
+| `attack.json` | the pinned reduced Enterprise ATT&CK catalog the `attack` fields were read with (technique and tactic names); only when the workspace has it |
 | `changes.json` | new, changed (same rule id, new logic) and removed rules since `--previous DIR` |
 | `manifest.json` | format, build time, versions, counts, sources and `content_id` |
 | `stats.json`, `RELEASE_NOTES.md`, `NOTICE.md`, `ATTRIBUTION.md` | summaries and attribution |

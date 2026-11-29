@@ -37,7 +37,7 @@ Options:
 
 From Python: `sigharvest.site.build_site(source, out, collections=None, theme="default", base_url="/rules/", limit=None, ...)`.
 ATT&CK technique names come from the workspace's ATT&CK cache (or `attack.json` in the release folder, the same
-reduced format); without it techniques are shown by id.
+reduced format, written by `release build` when the workspace has the catalog); without it techniques are shown by id.
 
 The output folder is replaced on every build. A non-empty folder that sigharvest did not write is refused.
 

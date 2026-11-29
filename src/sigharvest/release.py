@@ -13,7 +13,8 @@
 - sigharvest-rules-permissive.zip, sigharvest-rules-copyleft.zip: the redistributable YAML of each licence class
   (<product>/<category>/<title>_<logic8>.yml), with NOTICE.md inside.
 - index.json.gz: compact rule metadata for search front ends; provenance.json.gz: canonical copy, sources and
-  licence of every rule; attack-navigator-layer.json: tagged rule families per ATT&CK technique.
+  licence of every rule; attack-navigator-layer.json: tagged rule families per ATT&CK technique; attack.json
+  (when the workspace has the pinned ATT&CK catalog): that reduced catalog, technique and tactic names included.
 - changes.json: new, changed and removed rules compared with a previous release (--previous), RELEASE_NOTES.md,
   stats.json and NOTICE.md (per-source licences and copyright lines, Apache NOTICE files, MITRE ATT&CK terms).
 - LICENSES.zip (and LICENSES/ inside each rule zip): the licence texts of every licence shipped, DRL 1.1 included,
@@ -213,6 +214,13 @@ def _build(
         lines.append(f"| {item['name']} | {item['licence'] or 'not stated'} | {item['rules']} | {item['url']} |")
     (out / "ATTRIBUTION.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     extras.finish(manifest, source_rows, previous)
+    if matrix is not None:
+        # The pinned reduced catalog the `attack` fields were read with, so readers without the workspace (the
+        # search site built from a release) show technique and tactic names; covered by SHA256SUMS like the rest.
+        from sigharvest.attack import matrix_to_data
+
+        data = json.dumps(matrix_to_data(matrix), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        (out / "attack.json").write_text(data + "\n", encoding="utf-8")
     sums = []
     for f in sorted(p.name for p in out.iterdir() if p.is_file() and p.name != "SHA256SUMS"):
         sums.append(f"{file_digest(out / f)}  {f}")

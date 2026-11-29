@@ -303,6 +303,18 @@ def matrix_from_data(data: object, *, version: str = ATTACK_VERSION) -> Matrix:
     return Matrix(version, [tuple(row) for row in tactics], techniques, dict(replaced), set(deprecated))
 
 
+def matrix_to_data(matrix: Matrix) -> dict[str, Any]:
+    """The reduced catalog that matrix_from_data reads back: tactics in matrix order, techniques by ID, sorted
+    retirements, so the same matrix always serialises to the same bytes (the release ships it as attack.json)."""
+    return {
+        "version": matrix.version,
+        "tactics": [list(row) for row in matrix.tactics],
+        "techniques": [{"id": t.id, "name": t.name, "tactics": list(t.tactics), "parent": t.parent} for _, t in sorted(matrix.techniques.items())],
+        "replaced": dict(sorted(matrix.replaced.items())),
+        "deprecated": sorted(matrix.deprecated),
+    }
+
+
 def cached_matrix(ws: Workspace | None) -> Matrix | None:
     """Bounded offline reader. Never create caches or download during derived reads."""
     if ws is None:
