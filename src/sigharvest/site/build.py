@@ -31,6 +31,7 @@ rendered in the browser with textContent only, and links are only built for http
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import shutil
@@ -54,6 +55,7 @@ from sigharvest.publication import build_time, staged_directory
 from sigharvest.quality import JUNK
 from sigharvest.release_reader import ReleaseError, SignaturePolicy, open_release, read_json
 
+log = logging.getLogger(__name__)
 FORMAT = 1
 HERE = Path(__file__).parent
 THEMES = ("default",)
@@ -66,6 +68,13 @@ HUB_MIN_LOGSOURCE = 20  # 191 log source hubs
 HUB_ROWS = 250  # rules listed on a hub page (best first); the rest through the search link
 TOKEN_MAX = 40
 YAML_MAX = 64 * 1024
+# Converted queries on the static rule pages (`--queries`): what each backend is called there, the query language
+# people search for. `auto` = splunk when the convert extra is installed (28.11 release: 992 of the 1,000 best rules
+# map, ~4 ms each). Only rules whose text the release redistributes, only fully mapped sources (status ok).
+QUERY_NAMES = {"splunk": "Splunk SPL", "loki": "Grafana Loki LogQL", "sqlite": "SQLite SQL"}
+QUERY_AUTO = ("splunk",)
+QUERY_TIMEOUT = 10.0  # seconds per rule and backend; a timeout only leaves the query out
+QUERY_MAX = 32 * 1024  # characters of all queries of one backend on one page
 # fmt: off
 STOP = frozenset([
     "the", "of", "a", "an", "and", "or", "via", "with", "for", "to", "in", "on", "by", "from", "is", "are", "be", "as", "at", "it", "its",
@@ -100,13 +109,15 @@ class SiteStats:
     detail_prefix: int = 0
     with_yaml: int = 0
     metadata_only: int = 0
+    queries: dict[str, int] = field(default_factory=dict)  # backend -> static rule pages that show its query
     seconds: dict[str, float] = field(default_factory=dict)
 
     def summary(self) -> str:
         dirs = ", ".join(f"{k}: {n:,} files {b / 1e6:.1f} MB" for k, (n, b) in sorted(self.by_dir.items()))
+        queries = ", ".join(f"{k} {v:,}" for k, v in sorted(self.queries.items())) or "none"
         return (
             f"{self.rules:,} rules ({self.with_yaml:,} with YAML, {self.metadata_only:,} metadata + link), {self.indexed:,} searchable, "
-            f"{self.pages:,} static rule pages, {self.collections} collections; {self.files:,} files, {self.bytes / 1e6:.1f} MB "
+            f"{self.pages:,} static rule pages (queries: {queries}), {self.collections} collections; {self.files:,} files, {self.bytes / 1e6:.1f} MB "
             f"(largest {self.largest[0]} {self.largest[1] / 1e3:.0f} kB); {dirs}; " + ", ".join(f"{k} {v:.1f}s" for k, v in self.seconds.items())
         )
 
@@ -493,6 +504,54 @@ def _conversion_summary(conv: Any) -> dict[str, Any]:
     return {"tested": True, "counts": dict(Counter(v for _k, v in targets)), "targets": targets}
 
 
+def query_targets(spec: str) -> list[str]:
+    """`--queries`: auto (QUERY_AUTO when installed, else none), none, or a comma list of installed backends."""
+    from sigharvest.conversion import BACKENDS, backend_error
+
+    spec = spec.strip().lower()
+    if spec == "none":
+        return []
+    if spec == "auto":
+        return [b for b in QUERY_AUTO if b in BACKENDS]
+    out: list[str] = []
+    for b in (x.strip() for x in spec.split(",")):
+        if b not in QUERY_NAMES:
+            raise SiteError(f"--queries: {b!r} is not one of auto, none, {', '.join(QUERY_NAMES)}")
+        if err := backend_error(b):
+            raise SiteError(f"--queries: {err}")
+        if b not in out:
+            out.append(b)
+    return out
+
+
+def _queries(r: dict[str, Any], targets: Sequence[str]) -> list[dict[str, Any]]:
+    """Converted queries for a static rule page: one block per backend with the fully mapped sources (status ok).
+    Only for detection rules whose text the release carries (the query is derived from it and keeps its licence),
+    and not when the release already says the backend does not map the rule."""
+    if not targets or r.get("kind") != "rule" or not r.get("yaml"):
+        return []
+    from sigharvest.conversion import convert
+
+    out = []
+    conversion = r.get("conversion")
+    tested: dict[str, Any] = conversion if isinstance(conversion, dict) else {}
+    for t in targets:
+        known = tested.get(t)
+        if known is not None and (known.get("status") if isinstance(known, dict) else known) != "ok":
+            continue
+        try:
+            conv = convert(r["yaml"], t, timeout=QUERY_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001 - a rule that does not convert simply shows no query
+            log.debug("no %s query for %s: %s", t, r.get("logic_hash"), exc)
+            continue
+        results = conv.results or [conv]
+        parts = [(x.label, x.pipeline_line, list(x.queries)) for x in results if x.status == "ok" and x.queries]
+        if not parts or sum(len(q) for _l, _p, qs in parts for q in qs) > QUERY_MAX:
+            continue
+        out.append({"target": t, "name": QUERY_NAMES[t], "parts": parts})
+    return out
+
+
 def source_quality(rows: list[dict[str, Any]]) -> tuple[list[str], dict[str, dict[str, Any]]]:
     """Quality of each source, measured on the rules whose canonical copy it holds (each rule counted once): median
     score, share that passes validation with no warning, share converted with field mappings (`ok`) per backend.
@@ -643,6 +702,7 @@ def _build_site(
     max_files: int = 20000,
     hub_min_technique: int = HUB_MIN_TECHNIQUE,
     hub_min_logsource: int = HUB_MIN_LOGSOURCE,
+    queries: Sequence[str] = (),
     attack: Path | None = None,
     build_epoch: int | None = None,
     trust: SignaturePolicy | None = None,
@@ -655,6 +715,7 @@ def _build_site(
     pages); max_files caps the total file count (Cloudflare Workers static assets / Pages allow 20,000).
     hub_min_technique / hub_min_logsource: a hub page for each ATT&CK technique / log source with at least that
     many searchable rules (0 = no hubs of that kind); hubs come out of the file budget before the rule pages.
+    queries: backends whose converted queries the static rule pages show (see query_targets and _queries).
     """
     t0 = time.monotonic()
     if theme not in THEMES:
@@ -970,8 +1031,15 @@ def _build_site(
     w.text(".well-known/security.txt", project.security_txt(datetime.fromisoformat(built), f"{site_url}{base_url}.well-known/security.txt"))
     if src.notice is not None:
         w.text("NOTICE.md", src.notice)
+    tq = time.monotonic()
+    shown: Counter[str] = Counter()
     for h in sorted(paged, key=lambda h: (rank.get(h, 10**9), h)):
-        page(page_of[h], "rule.html", r=details[h], hubs=hubs.links(by_hash[h]))
+        qs = _queries(by_hash[h], queries)
+        shown.update(q["target"] for q in qs)
+        page(page_of[h], "rule.html", r=details[h], hubs=hubs.links(by_hash[h]), queries=qs)
+    stats.queries = {t: shown[t] for t in queries}
+    if queries:
+        stats.seconds["queries"] = time.monotonic() - tq
     for c in cols:
         page(f"c/{c['slug']}.html", "collection.html", c=c, lid_of=lid_of, page_of=page_of)
 
@@ -1108,6 +1176,7 @@ def build_site(
     max_files: int = 20000,
     hub_min_technique: int = HUB_MIN_TECHNIQUE,
     hub_min_logsource: int = HUB_MIN_LOGSOURCE,
+    queries: Sequence[str] = (),
     attack: Path | None = None,
     build_epoch: int | None = None,
     trust: SignaturePolicy | None = None,
@@ -1133,6 +1202,7 @@ def build_site(
             max_files=max_files,
             hub_min_technique=hub_min_technique,
             hub_min_logsource=hub_min_logsource,
+            queries=queries,
             attack=attack,
             build_epoch=build_epoch,
             trust=trust,
@@ -1198,6 +1268,11 @@ def site_command(
     hub_min_logsource: int = typer.Option(
         HUB_MIN_LOGSOURCE, "--hub-min-logsource", help="Hub page per log source with at least this many searchable rules (0: none)."
     ),
+    queries: str = typer.Option(
+        "auto",
+        "--queries",
+        help="Converted queries on the static rule pages: auto (Splunk when the convert extra is installed), none, or backends (splunk,loki,sqlite).",
+    ),
     limit: int | None = typer.Option(None, "--limit", help="Only the first N rules of the source (quick previews)."),
     theme: str = typer.Option("default", "--theme", help="Site theme; only default is available."),
     build_epoch: int | None = typer.Option(None, "--build-epoch", help="Unix timestamp for reproducible files; defaults to SOURCE_DATE_EPOCH or now."),
@@ -1256,6 +1331,7 @@ def site_command(
             max_files=max_files,
             hub_min_technique=hub_min_technique,
             hub_min_logsource=hub_min_logsource,
+            queries=query_targets(queries),
             build_epoch=build_epoch,
         )
     except SiteError as exc:
