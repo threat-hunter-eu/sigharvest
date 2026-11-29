@@ -13,6 +13,19 @@
 <div>
   <h2>Rule</h2>
   {{ m.yaml_block(r) }}
+  {% for q in queries %}
+  <h2>{{ q.name }} query</h2>
+  {% for label, pipeline, texts in q.parts %}{% set qi = loop.index %}
+  <details open><summary>{{ label }}</summary>
+  {% for text in texts %}
+  <pre class="yaml" id="q-{{ q.target }}-{{ qi }}-{{ loop.index }}" tabindex="0" aria-label="{{ q.name }} query, {{ label }}"><code>{{ text }}</code></pre>
+  <p><button class="btn" type="button" data-copy="q-{{ q.target }}-{{ qi }}-{{ loop.index }}">copy query</button></p>
+  {% endfor %}
+  <p class="muted">{{ pipeline }}</p>
+  </details>
+  {% endfor %}
+  {% if loop.last %}<p class="muted">Generated from the rule above with pySigma when this site was built; it keeps the rule's licence. Field names follow the pipeline: check them against your data before you deploy.</p>{% endif %}
+  {% endfor %}
   <h2>Licence and source</h2>
   {{ m.licence_block(r) }}
   {% if r.sources|length > 1 %}<p class="muted">Also carried by: {{ r.sources[:12]|join(', ') }}{% if r.sources|length > 12 %} and {{ r.sources|length - 12 }} more{% endif %}.</p>{% endif %}

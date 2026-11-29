@@ -15,6 +15,10 @@ Rule packs are versioned separately by date (`rules-YYYY-MM-DD`); their changes 
   (`ls/windows-process-creation.html`), with lists at `t/` and `ls/`: the best rules of each family, levels, log
   sources or techniques, parent and sub-techniques. Rule pages, the home page and the menu link to them; they are in
   the sitemap. `--hub-min-technique` (3) and `--hub-min-logsource` (20) set the minimum rule count, `0` turns them off.
+- Static rule pages show the rule converted to Splunk SPL, one query per fully mapped log source (Sysmon, Windows
+  Security 4688, ...) with its pipeline and a copy button. Only for rules whose text is redistributed; the query
+  keeps the rule's licence. `site build --queries` picks the backends (`auto`: Splunk when the `convert` extra is
+  installed; `none` turns it off). The Pages workflow installs the `convert` extra.
 - Releases ship `attack.json`, the pinned reduced ATT&CK catalog their `attack` fields were read with (when the
   workspace has it). A site built from a release now shows technique and tactic names ("T1059.001 PowerShell")
   on hub pages, rule tags and in search, instead of the bare ID.

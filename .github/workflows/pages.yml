@@ -68,7 +68,8 @@ jobs:
           python-version: '3.12'
           enable-cache: false # deploy job: no cache restored from other runs
 
-      - run: uv sync --locked --no-dev
+      # convert: pySigma backends, for the converted queries on the rule pages (site build --queries auto)
+      - run: uv sync --locked --no-dev --extra convert
 
       - name: Download release files
         id: rel

@@ -576,3 +576,37 @@ def test_release_ships_the_attack_catalog_and_hubs_show_technique_names(tmp_path
     with S() as s:
         build_release(s, tmp_path / "bare")
     assert not (tmp_path / "bare" / "attack.json").exists()
+
+
+@pytest.mark.backend("splunk")
+def test_rule_pages_show_converted_queries_where_the_text_is_shared(tmp_path: Path) -> None:
+    from sigharvest.site.build import query_targets
+
+    assert query_targets("none") == [] and query_targets("auto") == ["splunk"] and query_targets("splunk, splunk") == ["splunk"]
+    with pytest.raises(SiteError):
+        query_targets("splunk,nope")
+    rel, _ = _release(tmp_path, licence="MIT")
+    rows = _rows(rel)
+    rows[0]["yaml"] = str(rows[0]["yaml"]).replace("a.exe", "a</code></pre><script>alert(7)</script>")
+    rows[1]["conversion"] = {"splunk": {"status": "error"}}  # the release says it does not map: no query, not converted
+    skipped = str(rows[1]["logic_hash"])
+    _write_rows(rel, rows)
+    st = build_site(rel, tmp_path / "site", min_score=0, queries=["splunk"])
+    root = st.root / "rules"
+    pages = {p: p.read_text(encoding="utf-8") for p in (root / "r").glob("*.html")}
+    with_query = [p for p, text in pages.items() if "Splunk SPL query" in text]
+    assert st.queries == {"splunk": len(with_query)} and len(with_query) == st.pages - 1
+    assert all(skipped[:12] not in p.name for p in with_query)
+    text = "".join(pages[p] for p in with_query)
+    assert "copy query" in text and "Image=&#34;*\\\\e.exe&#34;" in text and "<summary>Sysmon</summary>" in text
+    assert "keeps the rule's licence" in text and "pipeline: sysmon + splunk_windows" in text
+    for t in pages.values():  # the query is rule text: escaped like the YAML
+        assert "<script>alert(7)" not in t
+        tags = _Tags()
+        tags.feed(t)
+        assert not tags.bad, tags.bad
+    # no query where the text is not redistributed; none without `queries` (the library default)
+    bare, _ = _release(tmp_path / "none")
+    assert build_site(bare, tmp_path / "s2", min_score=0, queries=["splunk"]).queries == {"splunk": 0}
+    off = build_site(rel, tmp_path / "s3", min_score=0)
+    assert off.queries == {} and not any("Splunk SPL query" in p.read_text() for p in (off.root / "rules/r").glob("*.html"))
