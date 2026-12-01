@@ -1,13 +1,13 @@
 {
  "by_licence_class": {
   "copyleft": 22494,
-  "none": 30305,
+  "none": 30321,
   "permissive": 43148,
   "restricted": 1299
  },
- "families": 75558,
- "metadata_only": 31604,
- "rules": 97246,
+ "families": 75574,
+ "metadata_only": 31620,
+ "rules": 97262,
  "sources": 1164,
  "techniques": 1205,
  "with_yaml": 65642,
