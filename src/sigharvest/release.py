@@ -497,13 +497,21 @@ def _changes(rows: list[dict[str, Any]], previous: Path | None) -> dict[str, Any
     old = read_index(previous / "index.json.gz")
     old_logic = {r["logic_hash"]: r for r in old}
     new_logic = {r["logic_hash"]: r for r in rows}
-    old_by_id = {r["rule_id"]: r["logic_hash"] for r in old}
     added = [h for h in new_logic if h not in old_logic]
-    changed = [
-        {"rule_id": new_logic[h]["rule_id"], "old": old_by_id[new_logic[h]["rule_id"]], "new": h, "title": new_logic[h]["title"]}
-        for h in added
-        if new_logic[h]["rule_id"] in old_by_id and old_by_id[new_logic[h]["rule_id"]] not in new_logic
-    ]
+    # one-to-one per rule id: several rules may share an id (e.g. one upstream file with two variants), so each
+    # vanished old logic pairs with at most one new logic; the rest stay new or removed
+    gone_by_id: dict[str, list[str]] = {}
+    for h in sorted(old_logic):
+        if h not in new_logic:
+            gone_by_id.setdefault(old_logic[h]["rule_id"], []).append(h)
+    changed = []
+    for h in sorted(added, key=lambda x: (str(new_logic[x]["title"]), x)):
+        gone = gone_by_id.get(new_logic[h]["rule_id"])
+        if gone:
+            title = new_logic[h]["title"]
+            old_h = next((o for o in gone if old_logic[o]["title"] == title), gone[0])
+            gone.remove(old_h)
+            changed.append({"rule_id": new_logic[h]["rule_id"], "old": old_h, "new": h, "title": title})
     changed_new = {c["new"] for c in changed}
     changed_old = {c["old"] for c in changed}
     manifest = previous / "manifest.json"

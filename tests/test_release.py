@@ -107,6 +107,29 @@ def test_release_artifacts_content_id_and_changes(tmp_path: Path) -> None:
     assert "since the previous release" in (tmp_path / "rel3" / "RELEASE_NOTES.md").read_text()
 
 
+def test_changes_pair_each_old_rule_at_most_once(tmp_path: Path) -> None:
+    from sigharvest.release import _changes
+
+    def rule(h: str, rid: str, title: str = "t") -> dict[str, object]:
+        return {"logic_hash": h, "rule_id": rid, "title": title}
+
+    # rule id "dup": two old variants both replaced (2 changed, 0 removed); "one": replaced once, second new variant
+    # is new; "kept": an old variant stays, the vanished one pairs with the new one
+    old = [rule("o1", "dup"), rule("o2", "dup"), rule("o3", "one"), rule("k1", "kept"), rule("k2", "kept"), rule("r1", "gone")]
+    new = [rule("n1", "dup"), rule("n2", "dup"), rule("n3", "one"), rule("n4", "one"), rule("k1", "kept"), rule("k3", "kept"), rule("x1", "fresh")]
+    prev = tmp_path / "prev"
+    prev.mkdir()
+    (prev / "index.json.gz").write_bytes(gzip.compress(json.dumps({"rules": old}).encode()))
+    ch = _changes(new, prev)
+    pairs = {(c["old"], c["new"]) for c in ch["changed"]}
+    assert len(pairs) == len(ch["changed"]) == 4
+    assert {c["old"] for c in ch["changed"]} == {"o1", "o2", "o3", "k2"}
+    assert {x["logic_hash"] for x in ch["new"]} == {"x1"} | ({"n3", "n4"} - {c["new"] for c in ch["changed"]})
+    assert [x["logic_hash"] for x in ch["removed"]] == ["r1"]
+    # the counts add up: old + new - removed == current
+    assert len(old) + len(ch["new"]) - len(ch["removed"]) == len(new)
+
+
 def test_redistributable_false_ships_metadata_only(tmp_path: Path) -> None:
     from sigharvest.config import SourceConfig
     from sigharvest.models import Source
