@@ -69,6 +69,9 @@ Rule packs are versioned separately by date (`rules-YYYY-MM-DD`); their changes 
 
 ### Fixed
 
+- A release's `changes.json` and notes pair each vanished rule with at most one new rule of the same rule id. When
+  several rules share an id (one upstream file with variants), every new variant was paired with the same old rule
+  and the other old variant was listed as removed, so "new, changed, removed" no longer added up to the rule count.
 - A change to `licensing.py` now forces a full re-ingest, like other code that decides stored rows: since the
   SPDX header is read at ingest, it decides each version's stored `rule_license`, but editing it alone left existing
   rows with the old reading. Upgrading re-ingests every source once.
