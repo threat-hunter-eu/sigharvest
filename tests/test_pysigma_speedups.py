@@ -85,6 +85,19 @@ def test_loki_falls_back_to_upstream_when_a_skipped_argument_is_shared() -> None
     assert all(leaf is not original for p in parts for leaf, original in zip(p.args, leaves, strict=False))
 
 
+def test_slice_memo_counts_hits_on_both_deepcopy_lookup_paths() -> None:
+    # copy.deepcopy uses memo.get() up to Python 3.14 and `in` + memo[] from 3.15: either path must count a hit.
+    import copy
+
+    skipped = object()
+    memo = pysigma_speedups._SliceMemo({id(skipped)})
+    assert memo.get(id(skipped)) is pysigma_speedups._SKIPPED and memo[id(skipped)] is pysigma_speedups._SKIPPED
+    assert memo.hits == 2
+    memo = pysigma_speedups._SliceMemo({id(skipped)})
+    copy.deepcopy([skipped, object()], memo)
+    assert memo.hits == 1
+
+
 @pytest.mark.backend("loki")
 def test_unknown_upstream_source_is_not_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
     from sigma.backends.loki.loki import LogQLBackend

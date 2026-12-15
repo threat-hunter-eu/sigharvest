@@ -38,10 +38,17 @@ class _SliceMemo(dict[int, Any]):
         self.skipped = skipped
         self.hits = 0
 
+    # copy.deepcopy reads the memo with memo.get(d, _nil) up to Python 3.14 and with `d in memo` + memo[d] from 3.15
+    # on; each lookup goes through exactly one of the two methods below, so a hit is counted once either way.
     def get(self, key: Any, default: Any = None) -> Any:
         if key in self.skipped:
             self.hits += 1
         return super().get(key, default)
+
+    def __getitem__(self, key: Any) -> Any:
+        if key in self.skipped:
+            self.hits += 1
+        return super().__getitem__(key)
 
 
 def _top_or(condition: Any) -> Any:
