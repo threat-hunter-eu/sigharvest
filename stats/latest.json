@@ -1,18 +1,18 @@
 {
  "by_licence_class": {
-  "copyleft": 24452,
-  "none": 32332,
-  "permissive": 43750,
+  "copyleft": 24742,
+  "none": 32347,
+  "permissive": 43760,
   "restricted": 1425
  },
- "families": 79705,
- "metadata_only": 33757,
- "rules": 101959,
+ "families": 80017,
+ "metadata_only": 33772,
+ "rules": 102274,
  "sources": 1160,
  "techniques": 1208,
- "with_yaml": 68202,
+ "with_yaml": 68502,
  "zip": {
-  "copyleft": 24452,
-  "permissive": 43750
+  "copyleft": 24742,
+  "permissive": 43760
  }
 }
